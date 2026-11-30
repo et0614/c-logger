@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>C-Logger — 温湿度・CO2 データロガー</title>
-<meta name="description" content="ボタン電池1個で動く、26mm 角の温湿度・CO2 データロガー。USB でつないでブラウザから操作できます。">
+<title>C-Logger — 温湿度データロガー</title>
+<meta name="description" content="ボタン電池1個で動く、26mm 角の温湿度データロガー。USB でつないでブラウザから操作できます。">
 <style>
   :root {
     --bg: #f5f6f4; --card: #ffffff; --ink: #1d2422; --sub: #5d6a66; --line: #d9dfdc;
@@ -109,7 +109,6 @@
 
   <h2 data-i18n="spec_title"></h2>
   <table>
-    <tr><th data-i18n="sp_kind"></th><td data-i18n="sp_kind_v"></td></tr>
     <tr><th data-i18n="sp_sensor"></th><td data-i18n="sp_sensor_v"></td></tr>
     <tr><th data-i18n="sp_interval"></th><td data-i18n="sp_interval_v"></td></tr>
     <tr><th data-i18n="sp_mem"></th><td data-i18n="sp_mem_v"></td></tr>
@@ -129,8 +128,8 @@
 "use strict";
 const TEXT = {
   ja: {
-    kind: "温湿度・CO2 データロガー",
-    lead: "温度・湿度・CO2 濃度を一定間隔で記録する、26mm 角の小さなデータロガーです。ボタン電池1個で動き、記録したデータは USB でパソコンに取り出せます。",
+    kind: "温湿度データロガー",
+    lead: "温度と湿度を一定間隔で記録する、26mm 角の小さなデータロガーです。ボタン電池1個で動き、記録したデータは USB でパソコンに取り出せます。",
     open_app: "操作ページを開く", manual: "取扱説明書",
     app_hint: "操作ページは、パソコンの Chrome または Edge で開いてください。インストールは不要です。",
     feat_title: "特長",
@@ -139,15 +138,14 @@ const TEXT = {
     f3_t: "記録間隔は 1〜3600 秒", f3_d: "メモリは約275万件分。12秒間隔でも約1年分を保存できます（記録できる期間は電池の持ちにもよります）。",
     f4_t: "ブラウザから操作", f4_d: "USB でつないでページを開くだけ。ドライバもソフトのインストールも要りません。",
     f5_t: "CSV で保存", f5_d: "記録したデータは CSV ファイルに保存でき、表計算ソフトでそのまま開けます。",
-    f6_t: "1台ずつ補正できる", f6_d: "温度・湿度・CO2 の補正係数と、時計のずれの補正を本体に保存できます。",
+    f6_t: "1台ずつ補正できる", f6_d: "温度・湿度の補正係数と、時計のずれの補正を本体に保存できます。",
     how_title: "使い方",
     s1_t: "USB でパソコンにつなぐ", s1_d: "操作ページを開いて「接続」を押し、一覧から C-Logger を選びます。",
     s2_t: "記録を始める", s2_d: "記録間隔を入れて開始します。本体の時計はパソコンの時刻に合わせられます。",
     s3_t: "ケーブルを抜いて設置する", s3_d: "記録を始めると本体は USB から切り離されます。あとは電池で記録を続けます。",
     s4_t: "回収してデータを保存する", s4_d: "もう一度 USB でつなぐと記録が止まります。操作ページから CSV で保存します。",
     spec_title: "仕様",
-    sp_kind: "種類", sp_kind_v: "CO2あり版（CO2・温度・湿度）／CO2なし版（温度・湿度）",
-    sp_sensor: "センサ", sp_sensor_v: "温湿度: Sensirion SHT40　CO2: Sensirion STCC4（CO2あり版）",
+    sp_sensor: "センサ", sp_sensor_v: "温湿度: Sensirion SHT40",
     sp_interval: "記録間隔", sp_interval_v: "1〜3600 秒",
     sp_mem: "記録容量", sp_mem_v: "16MB（約275万件。12秒間隔で約1年分）。いっぱいになると記録を止めます",
     sp_power: "電源", sp_power_v: "CR2032 ×1、または USB 給電",
@@ -156,8 +154,8 @@ const TEXT = {
     sp_soft: "ソフトウェア", sp_soft_v: "ブラウザ版の操作ページ（Chrome・Edge）、Windows 用の PC ツール",
   },
   en: {
-    kind: "Temperature / humidity / CO2 data logger",
-    lead: "A small 26 mm square data logger that records temperature, humidity and CO2 concentration at a fixed interval. It runs on a single coin cell, and the recorded data is transferred to a computer over USB.",
+    kind: "Temperature / humidity data logger",
+    lead: "A small 26 mm square data logger that records temperature and humidity at a fixed interval. It runs on a single coin cell, and the recorded data is transferred to a computer over USB.",
     open_app: "Open the control page", manual: "Manual (Japanese)",
     app_hint: "Open the control page in Chrome or Edge on a computer. Nothing needs to be installed.",
     feat_title: "Features",
@@ -166,15 +164,14 @@ const TEXT = {
     f3_t: "Interval from 1 to 3600 s", f3_d: "The memory holds about 2.75 million records: about one year even at a 12-second interval (how long it can log also depends on the battery).",
     f4_t: "Controlled from a browser", f4_d: "Plug it in over USB and open the page. No driver or software installation.",
     f5_t: "Save as CSV", f5_d: "Recorded data is saved as a CSV file that opens directly in a spreadsheet.",
-    f6_t: "Per-unit correction", f6_d: "Correction coefficients for temperature, humidity and CO2, and a clock drift correction, are stored in the device.",
+    f6_t: "Per-unit correction", f6_d: "Correction coefficients for temperature and humidity, and a clock drift correction, are stored in the device.",
     how_title: "How to use",
     s1_t: "Connect to a computer over USB", s1_d: "Open the control page, press Connect and choose C-Logger from the list.",
     s2_t: "Start logging", s2_d: "Enter the logging interval and start. The logger's clock is set to the computer's time.",
     s3_t: "Unplug and place it", s3_d: "Once logging starts, the logger disconnects from USB and keeps recording on the battery.",
     s4_t: "Collect it and save the data", s4_d: "Plugging it in again stops the logging. Save the data as CSV from the control page.",
     spec_title: "Specifications",
-    sp_kind: "Models", sp_kind_v: "With CO2 (CO2, temperature, humidity) / without CO2 (temperature, humidity)",
-    sp_sensor: "Sensors", sp_sensor_v: "Temperature / humidity: Sensirion SHT40   CO2: Sensirion STCC4 (CO2 model)",
+    sp_sensor: "Sensors", sp_sensor_v: "Temperature / humidity: Sensirion SHT40",
     sp_interval: "Logging interval", sp_interval_v: "1 to 3600 s",
     sp_mem: "Memory", sp_mem_v: "16 MB (about 2.75 million records; about one year at a 12-second interval). Logging stops when full",
     sp_power: "Power", sp_power_v: "One CR2032, or USB",
