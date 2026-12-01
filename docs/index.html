@@ -45,6 +45,7 @@
   .features > div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
   .features h3 { font-size: 16px; margin: 0 0 4px; }
   .features p { margin: 0; color: var(--sub); font-size: 15px; }
+  .features .act { margin-top: 14px; }
   ol.steps { list-style: none; counter-reset: step; padding: 0; margin: 0; display: grid; gap: 12px; }
   ol.steps li {
     counter-increment: step; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
@@ -118,9 +119,24 @@
     <tr><th data-i18n="sp_soft"></th><td data-i18n="sp_soft_v"></td></tr>
   </table>
 
+  <h2 data-i18n="get_title"></h2>
+  <div class="features">
+    <div>
+      <h3 data-i18n="get_make_t"></h3><p data-i18n="get_make_d"></p>
+      <div class="act"><a class="btn primary" href="https://github.com/et0614/c-logger" data-i18n="get_make_btn"></a></div>
+    </div>
+    <div>
+      <h3 data-i18n="get_buy_t"></h3><p data-i18n="get_buy_d"></p>
+      <div class="act"><a class="btn" href="https://www.amazon.co.jp/dp/B0HSMBZ4BZ" data-i18n="get_buy_btn"></a></div>
+    </div>
+  </div>
+  <p class="hint" data-i18n="license_note"></p>
+
   <footer>
     <a href="app/" data-i18n="open_app"></a>
     <a href="manual.html" data-i18n="manual"></a>
+    <a href="https://github.com/et0614/c-logger">GitHub</a>
+    <a href="https://github.com/et0614/c-logger/blob/main/LICENSE.md" data-i18n="license"></a>
   </footer>
 </main>
 
@@ -152,6 +168,15 @@ const TEXT = {
     sp_usb: "通信", sp_usb_v: "USB 2.0 Full Speed（仮想 COM ポート）、Type-C",
     sp_size: "外形", sp_size_v: "基板 26 × 26 mm",
     sp_soft: "ソフトウェア", sp_soft_v: "ブラウザ版の操作ページ（Chrome・Edge）、Windows 用の PC ツール",
+    get_title: "入手する",
+    get_make_t: "自分で作る",
+    get_make_d: "C-Logger はオープンソースハードウェアです。回路図・基板データ・部品表・ファームウェアをすべて公開していて、誰でも自由に作れます。基板の製造と部品の実装は JLCPCB などに頼めます。改良したら、ぜひ設計を公開してコミュニティに還元してください。",
+    get_make_btn: "設計データ（GitHub）",
+    get_buy_t: "製作済みを買う",
+    get_buy_d: "部品の手配や書き込みの手間を省きたい方や、1〜2台だけ必要な方（基板や部品には最小注文数があり、少量だと割高になります）のために、組み立て・動作確認済みのものも販売しています。",
+    get_buy_btn: "Amazon で購入",
+    license_note: "ライセンス: ハードウェアは CERN-OHL-S v2、ソフトウェアは MIT、文書は CC BY 4.0。「C-Logger」「Popolo」の名前とロゴは対象外です。",
+    license: "ライセンス",
   },
   en: {
     kind: "Temperature / humidity data logger",
@@ -178,6 +203,15 @@ const TEXT = {
     sp_usb: "Interface", sp_usb_v: "USB 2.0 Full Speed (virtual COM port), Type-C",
     sp_size: "Size", sp_size_v: "Board 26 × 26 mm",
     sp_soft: "Software", sp_soft_v: "Browser control page (Chrome, Edge), PC tool for Windows",
+    get_title: "Get one",
+    get_make_t: "Build it yourself",
+    get_make_d: "C-Logger is open source hardware. The schematics, PCB data, bill of materials and firmware are all public, and anyone is free to build it. A service such as JLCPCB can make the boards and mount the parts. If you improve it, please publish your design and give it back to the community.",
+    get_make_btn: "Design files (GitHub)",
+    get_buy_t: "Buy a ready-made one",
+    get_buy_d: "If you would rather skip sourcing the parts and flashing the firmware, or need only one or two units (boards and parts have minimum order quantities, so small batches are costly), assembled and tested units are also available.",
+    get_buy_btn: "Buy on Amazon (Japan)",
+    license_note: "License: hardware CERN-OHL-S v2, software MIT, documentation CC BY 4.0. The names \"C-Logger\" and \"Popolo\" and the logo are not covered.",
+    license: "License",
   },
 };
 

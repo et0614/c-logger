@@ -1,7 +1,7 @@
-# C-Logger — 温湿度・CO2 データロガー
+# C-Logger — 温湿度データロガー
 
-温度・湿度（CO2あり版は CO2 濃度も）を一定間隔で内蔵フラッシュメモリに記録するデータロガー。
-ボタン電池（CR2032）で動き、USB-C で PC につないでデータを読み出す。同じ基板で CO2あり版と CO2なし（温湿度のみ）版を作れる。
+温度・湿度を一定間隔で内蔵フラッシュメモリに記録するデータロガー。
+ボタン電池（CR2032）で動き、USB-C で PC につないでデータを読み出す。**オープンソースハードウェア**（[ライセンス](#ライセンス)）。
 
 使い方は **[取扱説明書](docs/manual.md)** を参照。
 
@@ -10,11 +10,42 @@
 | 項目 | 内容 |
 |---|---|
 | MCU | AVR64DU32（ネイティブ USB） |
-| センサ | SHT40（温湿度）、STCC4（CO2、CO2あり版のみ） |
+| センサ | SHT40（温湿度） |
 | 記録媒体 | W25Q128 16MB（1件6バイト、約275万件） |
 | 電源 | CR2032 ×1。USB 接続中は USB 給電（自動切替） |
 | PC 通信 | USB-CDC（ドライバ不要）、Type-C |
 | 基板 CAD | Fusion |
+
+## 入手する
+
+### 自分で作る
+
+C-Logger はオープンソースハードウェアです。回路図・基板データ・部品表・ファームウェアをすべて公開していて、誰でも自由に作れます。作ることを妨げるつもりはなく、むしろ自分で作ってもらうのが基本だと考えています。
+
+- 基板: `hardware/` の版ごとのフォルダ（`fab/` に JLCPCB 入稿用のガーバー・BOM・CPL）。JLCPCB に基板の製造と部品の実装を頼めば、手作業はほとんど要りません。版の違いは [hardware/README.md](hardware/README.md)
+- ファームウェアと PC ツール: [Releases](https://github.com/et0614/c-logger/releases)。書き込み方は「[ファームウェアの更新](#ファームウェアの更新)」と `firmware/bootloader/README.md`
+- ケース: `hardware/enclosure/`
+
+改良したら、ぜひ設計を公開してコミュニティに還元してください（ハードウェアのライセンス CERN-OHL-S の条件でもあります）。
+
+### 製作済みを買う
+
+部品の手配や書き込みの手間を省きたい方や、1〜2台だけ必要な方（基板や部品には最小注文数があり、少量だと割高になります）のために、組み立て・動作確認済みのものも販売しています。
+
+- [Amazon で購入](https://www.amazon.co.jp/dp/B0HSMBZ4BZ)
+
+## ライセンス
+
+対象ごとに次のライセンスで公開している。詳しくは [LICENSE.md](LICENSE.md)。
+
+| 対象 | ライセンス |
+|---|---|
+| ハードウェア（`hardware/`。データシートを除く） | [CERN-OHL-S-2.0](LICENSES/CERN-OHL-S-2.0.txt) |
+| ソフトウェア（ファームウェア・PC ツール・Web アプリ） | [MIT](LICENSES/MIT.txt) |
+| 文書（説明書・画像・README） | [CC BY 4.0](LICENSES/CC-BY-4.0.txt) |
+
+- Microchip の MCC が生成したコード（`firmware/clogger.X/mcc_generated_files/`）とブートローダ（`firmware/bootloader/`、askn37/euboot、MIT）は、それぞれ元のライセンスに従う
+- 「C-Logger」「Popolo」の名前と Popolo のロゴはライセンスの対象外。自作・改造した基板を配るときは、シルクの Popolo のロゴを外す
 
 ## ディレクトリ構成
 
