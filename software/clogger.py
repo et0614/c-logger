@@ -29,6 +29,9 @@ USB接続した C-Logger の状態確認・記録開始・データ読み出し�
 CSV列: index, epoch, datetime, temp_C, hum_pct, co2_ppm, temp_raw_C, hum_raw_pct, co2_raw_ppm
   temp_C 〜 co2_ppm は機器に保存した補正係数で補正した値、*_raw は補正前の値 (機器に記録した値)。
   計測失敗(欠測)の記録は空欄。CO2なし版(温湿度のみ)は co2 の列が空欄。
+  加速度計のある本体 (基板3.2) は最後に moving_pct (記録間隔のうち動きを検出した秒の割合 [%]) が付く。
+  閾値を決めるための試験モード (start --motion-raw) の記録は、代わりに peak_mg・mean_mg
+  (記録間隔のうち、高域通過フィルタ後の加速度 (3軸の絶対値の最大) の最大と平均 [mg]) が付く。
 
 補正係数は機器ごとに機器の EEPROM に保存する。記録・measure は補正前の値で、このツールが表示・保存時に補正する
 (係数を後から直しても過去のデータに使える)。
@@ -60,6 +63,11 @@ REC_FORMAT = "<hHH"
 REC_SIZE = struct.calcsize(REC_FORMAT)
 CO2_INVALID = 0xFFFF   # 計測失敗(欠測)の記録
 CO2_NONE = 0xFFFE      # CO2なし版の記録 (温湿度は有効)
+# 加速度計のある本体 (基板3.2, FW 3.6.0〜): CO2 の欄に MOTION_FLAG + 動いていた割合 (0〜10000 = 0〜100.00%)
+MOTION_FLAG = 0x8000
+MOTION_FULL = 10000
+# 閾値を決めるための試験モード (FW 3.6.0〜, start --motion-raw): MOTION_RAW_FLAG | 最大[16mg] << 7 | 平均[4mg]
+MOTION_RAW_FLAG = 0xC000
 
 DUMP_CHUNK = 10000  # dump_range 1回あたりのレコード数 (60KB)
 
@@ -108,11 +116,34 @@ class Correction:
         return f"a = {a:.5f}  b = {b:+.2f} {self.UNITS[key]}"
 
 
+def is_motion(co2):
+    """CO2 の欄が加速度計の記録 (動いていた割合) か"""
+    return MOTION_FLAG <= co2 <= MOTION_FLAG + MOTION_FULL
+
+
+def decode_motion(co2):
+    """CO2 の欄 → 動いていた割合 [%] (加速度計の記録でなければ None)"""
+    return (co2 - MOTION_FLAG) / 100.0 if is_motion(co2) else None
+
+
+def is_motion_raw(co2):
+    """CO2 の欄が試験モードの記録 (揺れの最大と平均) か"""
+    return MOTION_RAW_FLAG <= co2 < CO2_NONE
+
+
+def decode_motion_raw(co2):
+    """CO2 の欄 → (最大 [mg], 平均 [mg]) (試験モードの記録でなければ (None, None))"""
+    if not is_motion_raw(co2):
+        return None, None
+    return ((co2 >> 7) & 0x7F) * 16, (co2 & 0x7F) * 4
+
+
 def decode_record(temp, hum, co2):
-    """生の値 → (temp_C, hum_pct, co2_ppm)。欠測は (None, None, None)、CO2なし版は co2_ppm=None。"""
+    """生の値 → (temp_C, hum_pct, co2_ppm)。欠測は (None, None, None)、
+    CO2なし版 (加速度計の記録を含む) は co2_ppm=None。動いていた割合は decode_motion で読む。"""
     if co2 == CO2_INVALID:
         return None, None, None
-    return temp / 100.0, hum / 100.0, None if co2 == CO2_NONE else co2
+    return temp / 100.0, hum / 100.0, None if (co2 == CO2_NONE or is_motion(co2) or is_motion_raw(co2)) else co2
 
 
 class CLogger:
@@ -370,16 +401,27 @@ def write_csv(path, segs, recs, corr=None):
     f2 = lambda v: "" if v is None else f"{v:.2f}"  # noqa: E731
     f0 = lambda v: "" if v is None else str(v)      # noqa: E731
     times = record_times(segs, len(recs))
+    # 加速度計のある本体 (基板3.2) の記録があれば、最後の列に「動いていた割合 [%]」を足す
+    accel = any(is_motion(r[2]) for r in recs)
+    # 試験モード (start --motion-raw) の記録があれば、揺れの最大と平均 [mg] を足す
+    raw = any(is_motion_raw(r[2]) for r in recs)
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["index", "epoch", "datetime", "temp_C", "hum_pct", "co2_ppm",
-                    "temp_raw_C", "hum_raw_pct", "co2_raw_ppm"])
+                    "temp_raw_C", "hum_raw_pct", "co2_raw_ppm"] + (["moving_pct"] if accel else [])
+                   + (["peak_mg", "mean_mg"] if raw else []))
         for i, (temp, hum, co2) in enumerate(recs):
             ts = times[i]
             t, h, c = decode_record(temp, hum, co2)
-            w.writerow([i, ts, fmt_time(ts),
-                        f2(corr.apply("temp", t)), f2(corr.apply("hum", h)), f0(corr.apply("co2", c)),
-                        f2(t), f2(h), f0(c)])
+            row = [i, ts, fmt_time(ts),
+                   f2(corr.apply("temp", t)), f2(corr.apply("hum", h)), f0(corr.apply("co2", c)),
+                   f2(t), f2(h), f0(c)]
+            if accel:
+                row.append(f2(decode_motion(co2)))
+            if raw:
+                pk, mn = decode_motion_raw(co2)
+                row += [f0(pk), f0(mn)]
+            w.writerow(row)
 
 
 def count_failed(recs):
@@ -413,11 +455,14 @@ def default_csv_name(device_id, start_dt):
 
 def fmt_measure(r, corr=None):
     """measure 応答 → 表示用文字列。corr を渡すと補正後の値にする"""
+    moving = r.get("moving")  # 加速度計 (基板3.2) のみ。前回の計測から動いたか
     if corr:
         r = corr.apply_measure(r)
     s = f"{r['temp_C']:6.2f} °C  {r['hum_pct']:6.2f} %RH"
     if r.get("co2_ppm") is not None:
         s += f"  {r['co2_ppm']:5d} ppm"
+    if moving is not None:
+        s += "  動いた" if moving else "  静止"
     return s
 
 
@@ -480,16 +525,22 @@ def cmd_start(dev, args):
     now = int(time.time())
     dev.request("set_time", {"epoch": now})
     print(f"時刻設定: {fmt_time(now)}")
-    dev.request("start_logging")
-    print("記録を開始しました。USBを抜いても記録を続けます。")
+    if getattr(args, "motion_raw", False):
+        dev.request("start_logging", {"motion_raw": True})
+        print("記録を開始しました (加速度の試験モード: 揺れの最大と平均を記録)。USBを抜いても記録を続けます。")
+    else:
+        dev.request("start_logging")
+        print("記録を開始しました。USBを抜いても記録を続けます。")
 
 
 def cmd_resume(dev, args):
     """データを残したまま、続きから記録する (FW 3.5.0 以降)"""
     now = int(time.time())
     dev.request("set_time", {"epoch": now})
-    params = {"sec": args.interval} if args.interval else None
-    r = dev.request("resume_logging", params)
+    params = {"sec": args.interval} if args.interval else {}
+    if getattr(args, "motion_raw", False):
+        params["motion_raw"] = True
+    r = dev.request("resume_logging", params or None)
     print(f"時刻設定: {fmt_time(now)}")
     print(f"{r['start']:,} 件の続きから、{r['interval']} 秒間隔で記録を再開しました。USBを抜いても記録を続けます。")
 
@@ -624,8 +675,11 @@ def main():
     sub.add_parser("info", help="機器情報・状態を表示")
     p = sub.add_parser("start", help="時刻を合わせて記録開始 (既存データは消去)")
     p.add_argument("-i", "--interval", type=int, help="記録間隔 [秒]")
+    p.add_argument("--motion-raw", action="store_true",
+                   help="加速度の試験モード: 動いていた割合の代わりに揺れの最大と平均を記録する (閾値を決めるため。-i 1 で使う)")
     p = sub.add_parser("resume", help="時刻を合わせ、データを残したまま続きから記録 (FW 3.5.0 以降)")
     p.add_argument("-i", "--interval", type=int, help="記録間隔 [秒] (省略時は前回と同じ)")
+    p.add_argument("--motion-raw", action="store_true", help="加速度の試験モードで続ける (start --motion-raw と同じ)")
     p = sub.add_parser("read", help="保存データを CSV に保存")
     p.add_argument("output", nargs="?", help="出力CSVファイル名 (省略時は自動命名)")
     p = sub.add_parser("measure", help="温湿度(CO2)を連続表示 (保存しない)")

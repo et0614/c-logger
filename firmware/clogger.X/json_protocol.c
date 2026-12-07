@@ -64,6 +64,16 @@ static bool tok_eq(const char *json, const jsmntok_t *t, const char *s)
         && strncmp(json + t->start, s, (size_t)len) == 0;
 }
 
+// 真偽値のトークンか (true、または 0 以外の数)。tok_eq は文字列トークンだけを比べるので true には使えない
+static bool tok_true(const char *json, const jsmntok_t *t)
+{
+    int len = t->end - t->start;
+    if (t->type != JSMN_PRIMITIVE || len <= 0) return false;
+    if (json[t->start] == 't') return true;  // true
+    if (json[t->start] == 'f' || json[t->start] == 'n') return false; // false / null
+    return atol(json + t->start) != 0;
+}
+
 // プリミティブ/文字列トークンを整数として解釈する
 static int32_t tok_int(const char *json, const jsmntok_t *t)
 {
@@ -175,10 +185,12 @@ static void ph_echo(int32_t id, const char *json,
 // ロギング(計測)開始。応答後、メインループがロギングモードへ移行し、
 // STANDBYスリープ＋定期計測に入る。省電力のため以降USBは応答しなくなる
 // (再びUSB通信するにはデバイスをリセットしてUSB通信モードに戻す)。
+// params {"motion_raw":true} (省略可): 閾値を決めるための試験モード。動いていた割合の代わりに揺れの最大と平均を記録する。
 static void ph_start_logging(int32_t id, const char *json,
                              const jsmntok_t *t, int ntok, int params)
 {
-    (void)json; (void)t; (void)ntok; (void)params;
+    int k = (params >= 0) ? obj_get(json, t, ntok, params, "motion_raw") : -1;
+    Measurement_SetMotionRaw(k >= 0 && tok_true(json, &t[k]));
     setLoggingActive(true);
     reply_ok(id);
     // この直後メインループがSTANDBYに入りUSBを処理しなくなるため、ackを確実に送出する。
@@ -227,6 +239,8 @@ static void ph_resume_logging(int32_t id, const char *json,
 
     EM_settings.interval = sec;
     EM_saveSettings();
+    int k = (params >= 0) ? obj_get(json, t, ntok, params, "motion_raw") : -1; // start_logging と同じ試験モード
+    Measurement_SetMotionRaw(k >= 0 && tok_true(json, &t[k]));
     startLogging(true);
 
     char b[JP_REPLY_CAP];
@@ -443,16 +457,50 @@ static void ph_measure(int32_t id, const char *json,
     char co2s[8]; // CO2なし版は null
     if (rec.co2_ppm == CO2_NONE) snprintf(co2s, sizeof(co2s), "null");
     else                         snprintf(co2s, sizeof(co2s), "%u", (unsigned)rec.co2_ppm);
+    // 加速度計 (基板3.2): 前回の measure から動きを検出したか。加速度計が無ければ null
+    int8_t mv = Measurement_MotionNow();
+    const char *moving = (mv < 0) ? "null" : (mv ? "true" : "false");
     char b[JP_REPLY_CAP];
     snprintf(b, sizeof(b),
-        "{\"id\":%ld,\"ok\":true,\"co2_ppm\":%s,\"temp_C\":%d.%02d,\"hum_pct\":%u.%02u}\n",
+        "{\"id\":%ld,\"ok\":true,\"co2_ppm\":%s,\"temp_C\":%d.%02d,\"hum_pct\":%u.%02u,\"moving\":%s}\n",
         (long)id, co2s, th, tl,
-        (unsigned)(rec.humidity / 100), (unsigned)(rec.humidity % 100));
+        (unsigned)(rec.humidity / 100), (unsigned)(rec.humidity % 100), moving);
+    send_line(b);
+}
+
+// 試験用: 加速度計の今の値 (mg) と動きの検出。params {"ths":N} (1..127, 16mg 単位) で閾値を一時的に変える。
+// 応答: {"id":N,"ok":true,"x":mg,"y":mg,"z":mg,"moved":bool,"ths":N}
+// params {"raw":1} で試験モード (揺れの最大と平均) にして数え始め、{"raw":0} で前回からの値を読む:
+// 応答: {"id":N,"ok":true,"n":サンプル数,"peak_mg":最大,"mean_mg":平均}
+static void ph_accel(int32_t id, const char *json,
+                     const jsmntok_t *t, int ntok, int params)
+{
+    int r = (params >= 0) ? obj_get(json, t, ntok, params, "raw") : -1;
+    if (r >= 0)
+    {
+        Measurement_EnsureSensor();
+        uint16_t n, mean4; uint8_t peak;
+        if (!Measurement_AccelRawDebug(tok_int(json, &t[r]) != 0, &n, &peak, &mean4)) { reply_error(id, "no_accel"); return; }
+        char b[JP_REPLY_CAP];
+        snprintf(b, sizeof(b), "{\"id\":%ld,\"ok\":true,\"n\":%u,\"peak_mg\":%u,\"mean_mg\":%u}\n",
+                 (long)id, (unsigned)n, (unsigned)peak * 16u, (unsigned)mean4 * 4u);
+        send_line(b);
+        return;
+    }
+    int k = (params >= 0) ? obj_get(json, t, ntok, params, "ths") : -1;
+    int16_t ths = (k >= 0) ? (int16_t)tok_int(json, &t[k]) : 0;
+    Measurement_EnsureSensor();
+    int8_t xyz[3], moved; uint8_t ths_now;
+    if (!Measurement_AccelDebug(ths, xyz, &moved, &ths_now)) { reply_error(id, "no_accel"); return; }
+    char b[JP_REPLY_CAP];
+    snprintf(b, sizeof(b),
+        "{\"id\":%ld,\"ok\":true,\"x\":%d,\"y\":%d,\"z\":%d,\"moved\":%s,\"ths\":%u}\n",
+        (long)id, xyz[0] * 16, xyz[1] * 16, xyz[2] * 16, moved > 0 ? "true" : "false", (unsigned)ths_now);
     send_line(b);
 }
 
 // セルフテスト: フラッシュ(JEDEC ID + write/read/verify) / センサ(I2C ACK) / ライブ計測 を一括診断。
-// センサは CO2あり版なら STCC4、CO2なし版なら SHT4x。"co2" で版を返す。
+// センサは CO2あり版なら STCC4、CO2なし版なら SHT4x。"co2" で版を返す。"accel" は加速度計 (基板3.2) の有無。
 static void ph_selftest(int32_t id, const char *json,
                         const jsmntok_t *t, int ntok, int params)
 {
@@ -483,12 +531,13 @@ static void ph_selftest(int32_t id, const char *json,
     snprintf(b, sizeof(b),
         "{\"id\":%ld,\"ok\":%s,"
         "\"flash\":{\"ok\":%s,\"rw\":%s,\"jedec\":\"%02X%02X%02X\"},"
-        "\"co2\":%s,\"sensor_i2c\":%s,"
+        "\"co2\":%s,\"accel\":%s,\"sensor_i2c\":%s,"
         "\"sensor\":{\"ok\":%s,\"co2_ppm\":%s,\"temp_C\":%d.%02d,\"hum_pct\":%u.%02u}}\n",
         (long)id, all_ok ? "true" : "false",
         flash_id ? "true" : "false", flash_rw ? "true" : "false",
         fid[0], fid[1], fid[2],
-        has_co2 ? "true" : "false", sensor_ok ? "true" : "false",
+        has_co2 ? "true" : "false", Measurement_HasMotion() ? "true" : "false",
+        sensor_ok ? "true" : "false",
         meas_ok ? "true" : "false", co2s, th, tl, hh, hl);
     send_line(b);
 }
@@ -767,6 +816,7 @@ static const jp_command_t s_commands[] = {
     { "debug_fill",    ph_debug_fill    },
     { "measure",      ph_measure       },
     { "selftest",      ph_selftest      },
+    { "accel",         ph_accel         },
     { "dump",          ph_dump          },
     { "dump_range",    ph_dump_range    },
     { NULL,            NULL             }

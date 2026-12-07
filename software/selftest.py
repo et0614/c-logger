@@ -91,7 +91,8 @@ def run_selftest(dev):
     print("==== セルフテスト結果 ====")
     print(f"  [{_mark(flash.get('ok') and flash.get('rw'))}] フラッシュ  "
           f"JEDEC={flash.get('jedec')}  (id={flash.get('ok')} / write-read-verify={flash.get('rw')})")
-    print(f"  版: {'CO2あり (STCC4)' if has_co2 else 'CO2なし (SHT4x 直結)'}")
+    print(f"  版: {'CO2あり (STCC4)' if has_co2 else 'CO2なし (SHT4x 直結)'}"
+          + ("  + 加速度計 SC7A20H (基板3.2)" if j.get("accel") else ""))
     print(f"  [{_mark(sensor_i2c)}] センサ      I2C接続={sensor_i2c}  ({'STCC4 0x64' if has_co2 else 'SHT4x 0x44'})")
     s_ok = sensor.get("ok")
     if s_ok:

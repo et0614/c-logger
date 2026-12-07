@@ -235,7 +235,7 @@ const TEXT = {
     not_clogger: "C-Logger ではない機器です", no_response: "{cmd}: 応答がありません",
     info_title: "機器の情報", info_id: "機体 ID", info_fw: "ファームウェア", info_sensor: "センサ",
     info_now: "現在の値", info_count: "保存データ", info_period: "記録期間", info_batt: "電池電圧",
-    sensor_co2: "CO2・温度・湿度", sensor_th: "温度・湿度", sensor_ng: "計測できません",
+    sensor_co2: "CO2・温度・湿度", sensor_th: "温度・湿度", sensor_th_acc: "温度・湿度・動き（加速度）", sensor_ng: "計測できません",
     count_fmt: "{n} 件", count_interval: "（記録間隔 {s} 秒）",
     tab_log: "記録", tab_data: "データ", tab_live: "ライブ表示", tab_calib: "校正", tab_clock: "時計", tab_diag: "診断",
     sec: "秒", min: "分", temp: "温度", hum: "湿度",
@@ -307,7 +307,7 @@ const TEXT = {
     not_clogger: "This device is not a C-Logger", no_response: "{cmd}: no response",
     info_title: "Device", info_id: "Device ID", info_fw: "Firmware", info_sensor: "Sensors",
     info_now: "Current reading", info_count: "Stored data", info_period: "Logged period", info_batt: "Battery",
-    sensor_co2: "CO2, temperature, humidity", sensor_th: "Temperature, humidity", sensor_ng: "Cannot measure",
+    sensor_co2: "CO2, temperature, humidity", sensor_th: "Temperature, humidity", sensor_th_acc: "Temperature, humidity, motion (accelerometer)", sensor_ng: "Cannot measure",
     count_fmt: "{n} records", count_interval: " (interval {s} s)",
     tab_log: "Logging", tab_data: "Data", tab_live: "Live view", tab_calib: "Calibration", tab_clock: "Clock", tab_diag: "Diagnostics",
     sec: "s", min: "min", temp: "Temperature", hum: "Humidity",
@@ -396,6 +396,9 @@ const DEVICE_NAME = "C-Logger";
 const REC_SIZE = 6;            // int16 温度[℃×100], uint16 湿度[%×100], uint16 CO2[ppm] (little-endian)
 const CO2_INVALID = 0xFFFF;    // 計測失敗 (欠測)
 const CO2_NONE = 0xFFFE;       // CO2なし版 (温湿度は有効)
+// 加速度計のある本体 (基板3.2, FW 3.6.0〜) の記録: CO2 の欄に MOTION_FLAG + 動いていた割合 (0〜10000 = 0〜100.00%)
+const MOTION_FLAG = 0x8000, MOTION_FULL = 10000;
+const isMotion = (v) => v >= MOTION_FLAG && v <= MOTION_FLAG + MOTION_FULL;
 const DUMP_CHUNK = 10000;      // dump_range 1回あたりのレコード数
 const FRC_SAMPLES = 40;        // CO2 の校正の前の計測回数 (STCC4 は 30 回以上必要)
 
@@ -679,10 +682,11 @@ function render() {
 
 function renderInfo() {
   if (!info) return;
-  const { hello, id, status, batt, corr, now, hasCo2 } = info;
+  const { hello, id, status, batt, corr, now, hasCo2, hasAccel } = info;
   $("iId").textContent = id;
   $("iFw").textContent = hello.fw;
-  $("iSensor").textContent = now === null ? t("sensor_ng") : (hasCo2 ? t("sensor_co2") : t("sensor_th"));
+  $("iSensor").textContent = now === null ? t("sensor_ng")
+    : (hasCo2 ? t("sensor_co2") : hasAccel ? t("sensor_th_acc") : t("sensor_th"));
   if (now) {
     const tv = corr.apply("temp", now.temp_C), hv = corr.apply("hum", now.hum_pct);
     const cv = now.co2_ppm === null ? null : corr.apply("co2", now.co2_ppm);
@@ -728,7 +732,8 @@ function fwAtLeast(fw, major, minor, patch) {
 // 記録間隔 sec [秒] で、新品の電池が何秒もつか
 function batteryLifeSec(sec) {
   const co2 = info.hasCo2 !== false;   // 判定できなかったときは、消費の多い CO2あり版として見積もる
-  const base = co2 ? 41 : 33;                       // 常時流れる分 [uA]
+  // 加速度計 (基板3.2) は 12.5Hz の低消費電力モードと毎秒の読み出しで、見積もりとして +5uA (未実測)
+  const base = (co2 ? 41 : 33) + (info.hasAccel ? 5 : 0);   // 常時流れる分 [uA]
   const shot = co2 ? 985 : 30;                      // 計測1回の電荷 [uC]
   const shots = (co2 || !fwAtLeast(info.hello.fw, 3, 4, 3)) ? Math.min(5, sec) : 1;   // 1件あたりの計測回数
   const avg = (base + shot * shots / sec) * BATT_MARGIN;       // 平均電流 [uA]
@@ -781,7 +786,9 @@ async function readInfo() {
   try { clockPpm = (await dev.request("get_clock_calib")).ppm; } catch (e) { /* 古いファームウェア */ }
   let now = null;
   try { now = await dev.request("measure"); } catch (e) { /* センサの異常は表示で知らせる */ }
-  info = { hello, id, status, batt, corr, clockPpm, now, hasCo2: now ? now.co2_ppm !== null : null };
+  info = { hello, id, status, batt, corr, clockPpm, now, hasCo2: now ? now.co2_ppm !== null : null,
+           // 加速度計 (基板3.2)。FW 3.6.0 以降の measure は moving を返す (無ければ null)
+           hasAccel: now ? (now.moving !== undefined && now.moving !== null) : null };
   info.segments = await readSegments(status);
 }
 
@@ -901,7 +908,10 @@ async function saveCsv() {
 
     const f2 = (v) => (v === null ? "" : v.toFixed(2));
     const f0 = (v) => (v === null ? "" : String(v));
-    const parts = ["index,epoch,datetime,temp_C,hum_pct,co2_ppm,temp_raw_C,hum_raw_pct,co2_raw_ppm\r\n"];
+    // 加速度計のある本体 (基板3.2) は、最後の列に「動いていた割合 [%]」を足す
+    const accel = info.hasAccel === true;
+    const parts = ["index,epoch,datetime,temp_C,hum_pct,co2_ppm,temp_raw_C,hum_raw_pct,co2_raw_ppm"
+      + (accel ? ",moving_pct" : "") + "\r\n"];
     const tl = makeTimeline(await readSegments(status));
     let failed = 0;
 
@@ -917,18 +927,21 @@ async function saveCsv() {
       for (let i = 0; i < hdr.count; i++) {
         const o = i * size;
         const co2raw = view.getUint16(o + 4, true);
-        let tv = null, hv = null, cv = null;
+        let tv = null, hv = null, cv = null, mv = null;
         if (co2raw === CO2_INVALID) {
           failed++;
         } else {
           tv = view.getInt16(o, true) / 100;
           hv = view.getUint16(o + 2, true) / 100;
-          cv = co2raw === CO2_NONE ? null : co2raw;
+          if (isMotion(co2raw)) mv = (co2raw - MOTION_FLAG) / 100;
+          else cv = co2raw === CO2_NONE ? null : co2raw;
         }
         const idx = start + i, ts = tl(idx);
-        lines.push([idx, ts, fmtTime(ts),
+        const row = [idx, ts, fmtTime(ts),
           f2(info.corr.apply("temp", tv)), f2(info.corr.apply("hum", hv)), f0(info.corr.apply("co2", cv)),
-          f2(tv), f2(hv), f0(cv)].join(","));
+          f2(tv), f2(hv), f0(cv)];
+        if (accel) row.push(f2(mv));
+        lines.push(row.join(","));
       }
       parts.push(lines.join("\r\n") + "\r\n");
     }
@@ -1167,7 +1180,7 @@ async function runSelftest() {
     }
     let text = t("diag_result", {
       fl: ok(fl.ok && fl.rw), j: fl.jedec, rw: ok(fl.rw), se: ok(r.sensor_i2c),
-      kind: r.co2 ? t("sensor_co2") : t("sensor_th"), me: ok(se.ok), val, all: ok(r.ok),
+      kind: r.co2 ? t("sensor_co2") : r.accel ? t("sensor_th_acc") : t("sensor_th"), me: ok(se.ok), val, all: ok(r.ok),
     });
     try {
       const d = await dev.request("get_diag");

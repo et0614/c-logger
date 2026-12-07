@@ -67,6 +67,242 @@ static bool SHT4X_read(float *temperature, float *humidity)
 
 // </editor-fold>
 
+// <editor-fold defaultstate="collapsed" desc="SC7A20H (基板3.2 の加速度計。動いているか置いてあるかだけを見る)">
+
+// I2C アドレスは SDO で決まる (未接続/High = 0x19、Low = 0x18)。基板3.2 は未接続。
+#define SC7A_ADDR_SDO_HI  0x19
+#define SC7A_ADDR_SDO_LO  0x18
+#define SC7A_WHO_AM_I     0x0F
+#define SC7A_ID           0x11
+#define SC7A_CTRL_REG1    0x20
+#define SC7A_CTRL_REG2    0x21
+#define SC7A_CTRL_REG3    0x22
+#define SC7A_CTRL_REG4    0x23
+#define SC7A_CTRL_REG5    0x24
+#define SC7A_AOI1_CFG     0x30   // 続けて 0x31 AOI1_SRC、0x32 AOI1_THS、0x33 AOI1_DURATION
+#define SC7A_AOI1_THS     0x32
+#define SC7A_AOI1_DUR     0x33
+#define SC7A_OUT_X_L      0x28   // 続けて OUT_X_H, OUT_Y_L, OUT_Y_H, OUT_Z_L, OUT_Z_H
+#define SC7A_AUTO_INC     0x80   // サブアドレスの最上位ビット: 連続読み書きでアドレスを進める
+
+// 設定 (士蘭微電子 SC7A20H 说明书 版本0.7 の 12 章)
+#define SC7A_REG1_RUN     0x2F   // ODR 12.5Hz、低消費電力モード (LPen)、XYZ 有効
+#define SC7A_REG1_OFF     0x00   // 電源断 (0.5uA)
+#define SC7A_REG2_HPF     0x11   // AOI1 に高域通過フィルタ (HPIS1)、遮断 0.32Hz@12.5Hz (HPCF=01)。重力 (向き) を除き、動きだけを見る
+#define SC7A_REG3_INT1    0x40   // AOI1 を INT1 ピンにも出す (基板3.2 は PD1 へ。今は使わず I2C で読む)
+#define SC7A_REG4_2G      0x00   // ±2g
+#define SC7A_REG5_LATCH   0x08   // AOI1 の検出を読むまで保持 (LIR_INT1)
+#define SC7A_CFG_OR_HIGH  0x2A   // X・Y・Z のどれかが閾値を超えたら (OR、各軸の高イベント)
+#define SC7A_SRC_IA       0x40   // AOI1_SRC: 検出あり
+
+// 揺れの大きさを記録する試験モード (閾値を決めるため) で使う FIFO の設定
+#define SC7A_FIFO_CTRL    0x2E
+#define SC7A_FIFO_SRC     0x2F
+#define SC7A_REG2_HPF_FDS 0x19   // SC7A_REG2_HPF + FDS: 高域通過フィルタを通したデータを出力レジスタと FIFO にも出す
+#define SC7A_REG5_FIFO    0x48   // SC7A_REG5_LATCH + FIFO_EN
+#define SC7A_FIFO_STREAM  0x80   // Stream モード (満杯なら古いものから捨てる)
+#define SC7A_FIFO_FSS     0x1F   // FIFO_SRC: 溜まっている組数
+#define SC7A_FIFO_EMPTY   0x20
+
+/// 動きと見なす加速度の変化の閾値 (1 = 16mg @±2g)。実機で調整する。
+#define MOTION_THS        4      // 64mg
+
+static uint8_t  s_accel_addr = 0;  // 0 = 加速度計なし
+static uint16_t s_motion_n   = 0;  // 今の記録間隔で見た秒数
+static uint16_t s_motion_hit = 0;  // そのうち動きを検出した秒数
+
+// 試験モード: 記録間隔ごとに、高域通過フィルタ後の加速度 (各サンプルの3軸の絶対値の最大) の最大と平均を記録する
+static bool     s_motion_raw = false;
+static uint8_t  s_raw_peak   = 0;  // 最大 [16mg]
+static uint32_t s_raw_sum    = 0;  // 合計 [16mg]
+static uint16_t s_raw_n      = 0;  // サンプル数
+
+static bool sc7aWrite(uint8_t reg, uint8_t val)
+{
+    const uint8_t b[2] = { reg, val };
+    return I2C_Write(s_accel_addr, b, sizeof(b));
+}
+
+static bool sc7aRead(uint8_t reg, uint8_t *buf, uint8_t n)
+{
+    uint8_t sub = (n > 1) ? (uint8_t)(reg | SC7A_AUTO_INC) : reg;
+    return I2C_WriteRead(s_accel_addr, &sub, 1, buf, n);
+}
+
+// 試験モード: FIFO に溜まったサンプルを全部読み、最大と合計に足す。
+// 1組は OUT_X_L..OUT_Z_H の6バイト (低消費電力モードの 8bit 値は各軸の上位バイト)。読むと FIFO から取り出される。
+static void accelDrainFifo(void)
+{
+    uint8_t src;
+    for (uint8_t guard = 0; guard < 40; guard++) // FIFO は最大32組
+    {
+        if (!sc7aRead(SC7A_FIFO_SRC, &src, 1) || (src & SC7A_FIFO_EMPTY)) return;
+        uint8_t k = src & SC7A_FIFO_FSS;
+        if (k == 0) k = 1; // 満杯 (32組) のときは FSS が 0 になりうる
+        while (k--)
+        {
+            uint8_t b[6];
+            if (!sc7aRead(SC7A_OUT_X_L, b, sizeof(b))) return;
+            uint8_t m = 0;
+            for (uint8_t a = 1; a < 6; a += 2)
+            {
+                int8_t v = (int8_t)b[a];
+                uint8_t u = (v < 0) ? (uint8_t)(-(int16_t)v) : (uint8_t)v;
+                if (u > m) m = u;
+            }
+            if (m > s_raw_peak) s_raw_peak = m;
+            s_raw_sum += m;
+            if (s_raw_n < 0xFFFF) s_raw_n++;
+        }
+    }
+}
+
+// 加速度計を探し、見つかれば動きの検出を始める。無ければ s_accel_addr = 0。
+static void accelInit(void)
+{
+    static const uint8_t addrs[2] = { SC7A_ADDR_SDO_HI, SC7A_ADDR_SDO_LO };
+    s_accel_addr = 0;
+    s_motion_n = s_motion_hit = 0;
+    for (uint8_t i = 0; i < sizeof(addrs); i++)
+    {
+        if (!I2C_IsConnected(addrs[i])) continue;
+        s_accel_addr = addrs[i];
+        uint8_t id = 0;
+        if (sc7aRead(SC7A_WHO_AM_I, &id, 1) && id == SC7A_ID) break;
+        s_accel_addr = 0;
+    }
+    if (s_accel_addr == 0) return;
+
+    // 試験モードでは、高域通過フィルタ後のデータを FIFO に溜める (AOI1 の検出は本番と同じ設定のまま)
+    bool ok = sc7aWrite(SC7A_CTRL_REG1, SC7A_REG1_OFF)
+           && sc7aWrite(SC7A_FIFO_CTRL, 0)  // Bypass にして FIFO を空にする
+           && sc7aWrite(SC7A_CTRL_REG2, s_motion_raw ? SC7A_REG2_HPF_FDS : SC7A_REG2_HPF)
+           && sc7aWrite(SC7A_CTRL_REG3, SC7A_REG3_INT1)
+           && sc7aWrite(SC7A_CTRL_REG4, SC7A_REG4_2G)
+           && sc7aWrite(SC7A_CTRL_REG5, s_motion_raw ? SC7A_REG5_FIFO : SC7A_REG5_LATCH)
+           && sc7aWrite(SC7A_FIFO_CTRL, s_motion_raw ? SC7A_FIFO_STREAM : 0)
+           && sc7aWrite(SC7A_AOI1_THS, MOTION_THS)
+           && sc7aWrite(SC7A_AOI1_DUR, 0)
+           && sc7aWrite(SC7A_AOI1_CFG, SC7A_CFG_OR_HIGH)
+           && sc7aWrite(SC7A_CTRL_REG1, SC7A_REG1_RUN);
+    if (!ok) { s_accel_addr = 0; return; }
+    DELAY_milliseconds(200); // 高域通過フィルタが落ち着くのを待ち、起動直後の検出を読み捨てる
+    uint8_t b[2];
+    (void)sc7aRead(SC7A_AOI1_CFG, b, sizeof(b));
+    if (s_motion_raw) accelDrainFifo(); // 起動直後のサンプルも捨てる
+    s_raw_peak = 0; s_raw_sum = 0; s_raw_n = 0;
+}
+
+// 前回読んでから動きを検出したか。-1: 読めなかった
+static int8_t accelMoved(void)
+{
+    // AOI1_CFG と AOI1_SRC を続けて読む。読むと検出の保持が解ける
+    // (说明书は「配置寄存器を読むと解ける」とも読めるので、両方読んでおく)
+    uint8_t b[2];
+    if (!sc7aRead(SC7A_AOI1_CFG, b, sizeof(b))) return -1;
+    return (b[1] & SC7A_SRC_IA) ? 1 : 0;
+}
+
+// 加速度計を電源断にする (待機に入る前)。判定前でも呼べるよう、両方のアドレスに送る (無ければ応答が無いだけ)
+static void accelPowerDown(void)
+{
+    static const uint8_t addrs[2] = { SC7A_ADDR_SDO_HI, SC7A_ADDR_SDO_LO };
+    for (uint8_t i = 0; i < sizeof(addrs); i++)
+    {
+        const uint8_t b[2] = { SC7A_CTRL_REG1, SC7A_REG1_OFF };
+        (void)I2C_Write(addrs[i], b, sizeof(b));
+    }
+}
+
+bool Measurement_HasMotion(void)
+{
+    return s_accel_addr != 0;
+}
+
+void Measurement_SetMotionRaw(bool on)
+{
+    s_motion_raw = on;
+}
+
+void Measurement_MotionPoll(void)
+{
+    if (s_accel_addr == 0) return;
+    if (s_motion_raw) accelDrainFifo();
+    int8_t m = accelMoved();
+    if (m < 0 || s_motion_n == 0xFFFF) return;
+    s_motion_n++;
+    if (m) s_motion_hit++;
+}
+
+void Measurement_MotionReset(void)
+{
+    s_motion_n = s_motion_hit = 0;
+    s_raw_peak = 0; s_raw_sum = 0; s_raw_n = 0;
+}
+
+// 試験用 (USB 接続中の確認): start なら試験モードにして加速度計を設定し直す。
+// FIFO を読み、前回からの サンプル数・最大 [16mg]・平均 [4mg] を返して数え直す。
+bool Measurement_AccelRawDebug(bool start, uint16_t *n, uint8_t *peak, uint16_t *mean4)
+{
+    if (start) { s_motion_raw = true; accelInit(); }
+    if (s_accel_addr == 0 || !s_motion_raw) return false;
+    accelDrainFifo();
+    *n = s_raw_n;
+    *peak = s_raw_peak;
+    *mean4 = s_raw_n ? (uint16_t)((s_raw_sum * 4 + s_raw_n / 2) / s_raw_n) : 0;
+    s_raw_peak = 0; s_raw_sum = 0; s_raw_n = 0;
+    return true;
+}
+
+int8_t Measurement_MotionNow(void)
+{
+    if (s_accel_addr == 0) return -1;
+    return accelMoved();
+}
+
+// 試験用: 今の加速度 (低消費電力モードは 8bit、±2g で 16mg/LSB) と、前回読んでから動きを検出したか。
+// ths が 1..127 なら AOI1 の閾値をその値に変える (RAM のみ。次の初期化で MOTION_THS に戻る)。
+bool Measurement_AccelDebug(int16_t ths, int8_t xyz[3], int8_t *moved, uint8_t *ths_now)
+{
+    static uint8_t s_ths = MOTION_THS;
+    if (s_accel_addr == 0) return false;
+    if (ths >= 1 && ths <= 127)
+    {
+        if (!sc7aWrite(SC7A_AOI1_THS, (uint8_t)ths)) return false;
+        s_ths = (uint8_t)ths;
+    }
+    uint8_t b[6];
+    if (!sc7aRead(SC7A_OUT_X_L, b, sizeof(b))) return false;
+    xyz[0] = (int8_t)b[1]; xyz[1] = (int8_t)b[3]; xyz[2] = (int8_t)b[5];
+    *moved = accelMoved();
+    *ths_now = s_ths;
+    return true;
+}
+
+// 記録の co2_ppm 欄に入れる値 (CO2なし版)。加速度計があれば動いていた割合、無ければ CO2_NONE。
+// 呼ぶと次の記録間隔のために数え直す。
+// 試験モードでは MOTION_RAW_FLAG | 最大 [16mg] << 7 | 平均 [4mg] (w25q64.h)。
+static uint16_t motionField(void)
+{
+    uint16_t v = CO2_NONE;
+    if (s_accel_addr != 0 && s_motion_raw)
+    {
+        if (s_raw_n > 0)
+        {
+            uint8_t  pk = (s_raw_peak > MOTION_RAW_PEAK_MAX) ? MOTION_RAW_PEAK_MAX : s_raw_peak;
+            uint32_t mn = (s_raw_sum * 4 + s_raw_n / 2) / s_raw_n;
+            if (mn > MOTION_RAW_MEAN_MAX) mn = MOTION_RAW_MEAN_MAX;
+            v = (uint16_t)(MOTION_RAW_FLAG | ((uint16_t)pk << 7) | (uint16_t)mn);
+        }
+    }
+    else if (s_accel_addr != 0 && s_motion_n > 0)
+        v = (uint16_t)(MOTION_FLAG + ((uint32_t)s_motion_hit * MOTION_FULL + s_motion_n / 2) / s_motion_n);
+    Measurement_MotionReset();
+    return v;
+}
+
+// </editor-fold>
+
 // 計測トリガ/読み出しを、CO2あり版(STCC4)とCO2なし版(SHT4x直結)で振り分ける。
 // CO2なし版の co2 は CO2_NONE を返す。
 static bool sensorRead(uint16_t *co2, float *temperature, float *humidity);
@@ -96,6 +332,7 @@ void Measurement_SensorPowerDown(void)
     // sleep 命令を送っておく (CO2なし版は応答が無いだけ)。
     (void)STCC4_enterSleep();
     s_sensor_sleeping = true;
+    accelPowerDown(); // 加速度計 (基板3.2) も止める (記録中の 12.5Hz 動作のままだと数uA 流れる)
     s_sensor_inited = false; // 次に使うときは起こして初期化し直す
 }
 
@@ -117,7 +354,12 @@ void Measurement_WarmupShot(void)
 
 static bool sensorRead(uint16_t *co2, float *temperature, float *humidity)
 {
-    if (s_has_co2) return STCC4_readMeasurement(co2, temperature, humidity);
+    if (s_has_co2)
+    {
+        if (!STCC4_readMeasurement(co2, temperature, humidity)) return false;
+        if (*co2 > CO2_MAX) *co2 = CO2_MAX; // 加速度計の記録 (MOTION_FLAG 以上) と見分けるため
+        return true;
+    }
     *co2 = CO2_NONE;
     return SHT4X_read(temperature, humidity);
 }
@@ -134,6 +376,8 @@ static void initSensor(void)
     DELAY_milliseconds(10);
     s_has_co2 = STCC4_isConnected();
     s_co2_shots = 0;
+    // 加速度計 (基板3.2) があれば動きの検出を始める。基板3.1 には無い (応答が無いので s_accel_addr = 0)
+    accelInit();
     s_sensor_inited = true; // 初期化済みとして記録
 }
 
@@ -482,7 +726,7 @@ bool Measurement_AvgStore(void)
         rec.temperature = s_last_temp;                                   // 温湿度は平均化せず最後の有効値
         rec.humidity    = s_last_hum;
         rec.co2_ppm     = s_has_co2 ? (uint16_t)((s_co2_sum + s_co2_cnt / 2) / s_co2_cnt) // 四捨五入平均
-                                    : CO2_NONE;
+                                    : motionField(); // CO2なし版: 加速度計があれば動いていた割合
     }
     else
     {
@@ -490,6 +734,7 @@ bool Measurement_AvgStore(void)
         rec.temperature = 0;
         rec.humidity    = 0;
         rec.co2_ppm     = CO2_INVALID;
+        Measurement_MotionReset();
     }
 
     if (!writeRecord(rec_latest, &rec)) return false;

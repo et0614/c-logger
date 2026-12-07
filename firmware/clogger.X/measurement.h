@@ -95,6 +95,38 @@ bool Measurement_SensorConnected(void);
 /// CO2センサ(STCC4)を実装しているか (初期化時に判定)。false なら CO2なし版で、co2_ppm は CO2_NONE。
 bool Measurement_HasCO2(void);
 
+// ====== 加速度計 (SC7A20H, 基板3.2) ======
+// 基板の版はセンサの応答で見分ける (同じファームウェアで動く):
+//   基板3.1 CO2あり版: STCC4 (0x64) あり。温湿度は STCC4 を介して読む
+//   基板3.1 CO2なし版: SHT40 (0x44) を直接読む
+//   基板3.2          : SHT40 (0x44) を直接読む + SC7A20H (0x19)
+// 加速度計があれば、記録中は毎秒「前の1秒に動いたか」を読み、記録間隔のうち動いていた秒の割合を
+// co2_ppm 欄に MOTION_FLAG | 割合 (0..10000 = 0.00..100.00%) で記録する (w25q64.h)。
+
+/// 加速度計を実装しているか (Measurement_Initialize / EnsureSensor で判定)
+bool Measurement_HasMotion(void);
+
+/// 閾値を決めるための試験モードにするか (記録開始の前に呼ぶ。加速度計の初期化で反映する)。
+/// 試験モードの記録は、動いていた割合の代わりに、揺れの最大と平均を記録する (w25q64.h の MOTION_RAW_FLAG)
+void Measurement_SetMotionRaw(bool on);
+
+/// 試験用 (USB 接続中の確認): start なら試験モードにして加速度計を設定し直す。
+/// 前回からの サンプル数・最大 [16mg]・平均 [4mg] を返す。@return false: 加速度計なし/試験モードでない
+bool Measurement_AccelRawDebug(bool start, uint16_t *n, uint8_t *peak, uint16_t *mean4);
+
+/// 記録中に毎秒呼ぶ: 前回から動きを検出したかを読んで数える (加速度計が無ければ何もしない)
+void Measurement_MotionPoll(void);
+
+/// 数えた動きを捨てる (記録間隔の始まりをそろえるとき)
+void Measurement_MotionReset(void);
+
+/// 前回読んでから動きを検出したか (ライブ確認用)。1:動いた 0:動いていない -1:加速度計なし/読めない
+int8_t Measurement_MotionNow(void);
+
+/// 試験用: 今の加速度 [16mg/LSB] と、前回読んでから動きを検出したか。ths が 1..127 なら閾値を変える (RAM のみ)。
+/// @return false: 加速度計なし/読めない
+bool Measurement_AccelDebug(int16_t ths, int8_t xyz[3], int8_t *moved, uint8_t *ths_now);
+
 /// ライブ計測 (Flashに保存しない): STCC4を(必要なら)初期化し single-shot で1回計測して out に詰める。
 /// USB接続のままセンサ動作確認/外気校正確認に使う。内部で約500msブロックする。
 /// @return true:成功, false:通信/CRCエラー

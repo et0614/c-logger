@@ -187,7 +187,9 @@ class App(tk.Tk):
             "CSV columns: index, epoch, datetime, temp_C, hum_pct, co2_ppm, temp_raw_C, hum_raw_pct, co2_raw_ppm\n"
             "temp_C to co2_ppm are corrected with the coefficients stored in the device (Calibration tab); "
             "*_raw are the values as recorded.\n"
-            "Failed measurements have empty values. CO2 columns are empty on the model without a CO2 sensor."
+            "Failed measurements have empty values. CO2 columns are empty on the model without a CO2 sensor.\n"
+            "Boards with an accelerometer (board 3.2) add moving_pct: "
+            "the share of each interval in which motion was detected (%)."
         )).grid(row=1, column=0, sticky="w", pady=10)
         ttk.Separator(f).grid(row=2, column=0, sticky="ew", pady=10)
         self.erase_btn = ttk.Button(f, text="Erase all data…", command=self._on_erase)
@@ -551,7 +553,10 @@ class App(tk.Tk):
                                          + (f"  (resumed {used - 1} times)" if used > 1 else ""))
         else:
             self.info_vars["period"].set("(no data)")
-        self.info_vars["sensor"].set("CO2, temperature, humidity" if self._has_co2() else "Temperature, humidity")
+        has_accel = self.info.get("measure", {}).get("moving") is not None  # 加速度計 (基板3.2, FW 3.6.0〜)
+        self.info_vars["sensor"].set("CO2, temperature, humidity" if self._has_co2()
+                                     else "Temperature, humidity, motion" if has_accel
+                                     else "Temperature, humidity")
         self._show_corr(info["corr"])
         self.clock_cur.set(f"Current correction: {info['clock']['ppm']:+d} ppm "
                            "(positive = the crystal runs fast and is slowed down)")
@@ -713,11 +718,17 @@ class App(tk.Tk):
     def _on_live_result(self, r):
         if not self.live_on:
             return
+        moving = r.get("moving")  # 加速度計 (基板3.2) のみ。前回の計測から動いたか
         r = self._corr().apply_measure(r)
         self.live_temp.set(f"{r['temp_C']:6.2f} °C")
         self.live_hum.set(f"{r['hum_pct']:6.2f} %RH")
         co2 = r.get("co2_ppm")
-        self.live_co2.set("" if co2 is None else f"{co2:5d} ppm")
+        if co2 is not None:
+            self.live_co2.set(f"{co2:5d} ppm")
+        elif moving is not None:
+            self.live_co2.set("Moving" if moving else "Still")
+        else:
+            self.live_co2.set("")
 
     # ------------------------------------------------------------------
     # 時計の補正
@@ -845,7 +856,7 @@ class App(tk.Tk):
             meas = cl.fmt_measure(se) if se["ok"] else "-"
             self.selftest_var.set(
                 f"Flash   : {ok(fl['ok'] and fl['rw'])}  (JEDEC {fl['jedec']}, read/write {ok(fl['rw'])})\n"
-                f"Model   : {'with CO2 sensor' if r.get('co2') else 'temperature/humidity only'}\n"
+                f"Model   : {'with CO2 sensor' if r.get('co2') else 'temperature/humidity + accelerometer (board 3.2)' if r.get('accel') else 'temperature/humidity only'}\n"
                 f"Sensor  : {ok(r.get('sensor_i2c'))}\n"
                 f"Measure : {ok(se['ok'])}  ({meas})\n"
                 f"Overall : {ok(r['ok'])}")

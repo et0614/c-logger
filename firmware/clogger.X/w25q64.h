@@ -63,6 +63,18 @@ typedef struct __attribute__((packed)) {
 #define CO2_INVALID  0xFFFFu
 // CO2なし版(STCC4 非実装)のレコードの co2_ppm。温湿度は有効。
 #define CO2_NONE     0xFFFEu
+// 加速度計 (SC7A20H, 基板3.2) を載せた CO2なし版の co2_ppm: MOTION_FLAG | 動いていた割合
+// (その記録間隔のうち動きを検出した秒の割合。0..MOTION_FULL = 0.00..100.00%)。
+// CO2 の ppm は MOTION_FLAG 未満に収める (STCC4 の上限は 32000ppm) ので見分けられる。
+#define MOTION_FLAG  0x8000u
+#define MOTION_FULL  10000u
+#define CO2_MAX      0x7FFFu
+// 閾値を決めるための試験モード (start_logging の "motion_raw":true): MOTION_RAW_FLAG | 最大 << 7 | 平均。
+// 最大: 記録間隔のうち、高域通過フィルタ後の加速度 (各サンプルの3軸の絶対値の最大) の最大 [16mg]、0..127。
+// 平均: 同じ値の平均 [4mg]、0..125。0xFFFE/0xFFFF (CO2_NONE/CO2_INVALID) と重ならないよう 125 で止める。
+#define MOTION_RAW_FLAG     0xC000u
+#define MOTION_RAW_PEAK_MAX 127u
+#define MOTION_RAW_MEAN_MAX 125u
 
 /**
  * @brief レコード番号をもとにアドレスを出力する

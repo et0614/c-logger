@@ -440,8 +440,16 @@ void executeSecondlyTask(void)
             bool warming = co2_warmup_left > 0;
             if (warming) co2_warmup_left--;
 
+            // 加速度計 (基板3.2): 毎秒、前の1秒に動いたかを数える。区間境界の保存で「動いていた割合」にする。
+            Measurement_MotionPoll();
+
             // 区間境界: 前区間の窓を締めて平均を保存する(最初の区間はまだ窓が無いのでpending時のみ)。
-            if (sec == 0 && Measurement_IsPending())
+            if (sec == 0 && !Measurement_IsPending())
+            {
+                // 最初の区間の始まり (まだ保存する窓が無い): 動きの数えを区間にそろえる
+                Measurement_MotionReset();
+            }
+            else if (sec == 0)
             {
                 if (!start_dt_set)
                 {
