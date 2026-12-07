@@ -65,6 +65,7 @@
   .live .unit { font-size: 15px; font-weight: 400; color: var(--sub); margin-left: 4px; }
   .live svg { width: 100%; height: 44px; display: block; margin-top: 6px; }
   .live polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .live rect { fill: var(--accent); }
 
   table.coef { border-collapse: collapse; }
   table.coef th { text-align: left; font-weight: 400; color: var(--sub); padding: 4px 14px 4px 0; font-size: 14px; }
@@ -155,6 +156,7 @@
         <div><div class="label" data-i18n="temp"></div><div class="value"><span id="lvT">—</span><span class="unit">℃</span></div><svg id="spT" viewBox="0 0 200 40" preserveAspectRatio="none"><polyline/></svg></div>
         <div><div class="label" data-i18n="hum"></div><div class="value"><span id="lvH">—</span><span class="unit">%</span></div><svg id="spH" viewBox="0 0 200 40" preserveAspectRatio="none"><polyline/></svg></div>
         <div id="lvCbox"><div class="label">CO2</div><div class="value"><span id="lvC">—</span><span class="unit">ppm</span></div><svg id="spC" viewBox="0 0 200 40" preserveAspectRatio="none"><polyline/></svg></div>
+        <div id="lvMbox" hidden><div class="label" data-i18n="motion"></div><div class="value"><span id="lvM">—</span><span class="unit" id="lvMpct"></span></div><svg id="spM" viewBox="0 0 200 40" preserveAspectRatio="none"></svg></div>
       </div>
     </section>
 
@@ -225,7 +227,7 @@
 const TEXT = {
   ja: {
     manual: "取扱説明書", about: "製品の紹介",
-    lead: "温湿度・CO2 データロガーの操作ページです。USB でつないで、記録の開始とデータの保存ができます。",
+    lead: "温湿度データロガーの操作ページです。USB でつないで、記録の開始とデータの保存ができます。",
     unsupported: "このブラウザでは使えません。パソコンの Chrome または Edge で開いてください。",
     connect: "接続", disconnect: "切断",
     conn_hint: "本体を USB でつないで「接続」を押し、一覧から C-Logger を選んでください。",
@@ -239,6 +241,7 @@ const TEXT = {
     count_fmt: "{n} 件", count_interval: "（記録間隔 {s} 秒）",
     tab_log: "記録", tab_data: "データ", tab_live: "ライブ表示", tab_calib: "校正", tab_clock: "時計", tab_diag: "診断",
     sec: "秒", min: "分", temp: "温度", hum: "湿度",
+    motion: "動き", moving: "動いた", still: "静止", motion_recent: "直近1分 {p}%",
     log_interval: "記録間隔", log_start: "記録を開始", log_resume: "続きから記録",
     log_note: "「記録を開始」は、保存済みのデータを消去してから記録を始めます。「続きから記録」は、データを消さずに続きへ書き足します（つないでいた間は記録されません）。どちらも本体の時計をこのパソコンの時刻に合わせます。開始すると本体は USB から切り離されます。ケーブルを抜いて設置してください。",
     resume_confirm: "保存済みのデータを残したまま、記録間隔 {s} 秒で続きから記録しますか？",
@@ -297,7 +300,7 @@ const TEXT = {
   },
   en: {
     manual: "Manual (Japanese)", about: "About",
-    lead: "Control page for the C-Logger temperature / humidity / CO2 data logger. Connect it over USB to start logging and to save data.",
+    lead: "Control page for the C-Logger temperature / humidity data logger. Connect it over USB to start logging and to save data.",
     unsupported: "This browser is not supported. Please open this page in Chrome or Edge on a computer.",
     connect: "Connect", disconnect: "Disconnect",
     conn_hint: "Plug the logger in over USB, press Connect and choose C-Logger from the list.",
@@ -311,6 +314,7 @@ const TEXT = {
     count_fmt: "{n} records", count_interval: " (interval {s} s)",
     tab_log: "Logging", tab_data: "Data", tab_live: "Live view", tab_calib: "Calibration", tab_clock: "Clock", tab_diag: "Diagnostics",
     sec: "s", min: "min", temp: "Temperature", hum: "Humidity",
+    motion: "Motion", moving: "Moving", still: "Still", motion_recent: "last 1 min {p}%",
     log_interval: "Logging interval", log_start: "Start logging", log_resume: "Continue logging",
     log_note: "Start logging erases the stored data first. Continue logging keeps the data and appends to it (nothing is recorded while the logger is connected). Both set the logger's clock to this computer's time. Once started, the logger disconnects from USB. Unplug the cable and place the logger.",
     resume_confirm: "Keep the stored data and continue logging every {s} seconds?",
@@ -706,6 +710,8 @@ function renderInfo() {
   $("clockCur").textContent = info.clockPpm === null ? "—" : t("clock_ppm", { p: signed(info.clockPpm, 0) });
   // CO2なし版では CO2 の欄を出さない
   $("lvCbox").hidden = hasCo2 === false;
+  // 加速度計 (基板3.2) があるときだけ動きの欄を出す
+  $("lvMbox").hidden = hasAccel !== true;
   $("cCrow").hidden = hasCo2 === false;
   $("frcBox").hidden = hasCo2 !== true;
   updateCapacity();
@@ -833,8 +839,9 @@ async function connect() {
     $("interval").value = iv >= 1 && iv <= 3600 ? iv : 60;
     fillCorrectionInputs();
     for (const id of ["frcResult", "clockResult", "diagResult"]) $(id).hidden = true;
-    for (const id of ["lvT", "lvH", "lvC"]) $(id).textContent = "—";
-    liveHist = { T: [], H: [], C: [] };
+    for (const id of ["lvT", "lvH", "lvC", "lvM"]) $(id).textContent = "—";
+    $("lvMpct").textContent = "";
+    liveHist = { T: [], H: [], C: [], M: [] };
     drawSparks();
     $("saveState").textContent = "";
     selectTab("log");
@@ -982,7 +989,7 @@ async function eraseData() {
 // ライブ表示
 // ------------------------------------------------------------
 const LIVE_KEEP = 300;   // グラフに残す点数 (約5分)
-let liveHist = { T: [], H: [], C: [] };
+let liveHist = { T: [], H: [], C: [], M: [] };   // M: 動いた (1) / 静止 (0)
 
 function drawSpark(svg, values) {
   const line = svg.querySelector("polyline");
@@ -994,8 +1001,16 @@ function drawSpark(svg, values) {
     `${(x0 + i * step).toFixed(1)},${(38 - 36 * (v - lo) / (hi - lo)).toFixed(1)}`).join(" "));
 }
 
+// 動いた秒を縦の帯で描く (右端が最新)
+function drawStrip(svg, values) {
+  const w = 200 / LIVE_KEEP, x0 = 200 - w * values.length;
+  svg.innerHTML = values.map((v, i) => v
+    ? `<rect x="${(x0 + i * w).toFixed(2)}" y="2" width="${w.toFixed(2)}" height="36"/>` : "").join("");
+}
+
 function drawSparks() {
   drawSpark($("spT"), liveHist.T); drawSpark($("spH"), liveHist.H); drawSpark($("spC"), liveHist.C);
+  drawStrip($("spM"), liveHist.M);
 }
 
 async function toggleLive() {
@@ -1014,7 +1029,14 @@ async function toggleLive() {
       $("lvH").textContent = hv.toFixed(2);
       $("lvC").textContent = cv === null ? "—" : String(cv);
       liveHist.T.push(tv); liveHist.H.push(hv); if (cv !== null) liveHist.C.push(cv);
-      for (const k of ["T", "H", "C"]) if (liveHist[k].length > LIVE_KEEP) liveHist[k].shift();
+      // 加速度計 (基板3.2): 前回の計測 (約1秒前) から動いたか
+      if (m.moving !== undefined && m.moving !== null) {
+        $("lvM").textContent = m.moving ? t("moving") : t("still");
+        liveHist.M.push(m.moving ? 1 : 0);
+        const last = liveHist.M.slice(-60);
+        $("lvMpct").textContent = t("motion_recent", { p: Math.round(100 * last.reduce((a, b) => a + b, 0) / last.length) });
+      }
+      for (const k of ["T", "H", "C", "M"]) if (liveHist[k].length > LIVE_KEEP) liveHist[k].shift();
       drawSparks();
       info.now = m;
       const wait = 1000 - (Date.now() - started);
