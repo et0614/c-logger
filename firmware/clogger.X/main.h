@@ -43,17 +43,31 @@ bool getLoggingActive(void);
 // 記録の開始。append=false: データを消して先頭から、true: データを残して続きから
 void startLogging(bool append);
 
+// 続きから記録する (resume_logging と、USB を抜いた後の自動の再開)。戻り値は LOGGING_*
+#define LOGGING_OK            0
+#define LOGGING_ERR_TIME      1   // 時計が未設定
+#define LOGGING_ERR_FULL      2   // メモリが満杯
+#define LOGGING_ERR_SEGMENTS  3   // 区切りの表が満杯
+#define LOGGING_ERR_WRITE     4   // 区切りの書き込みに失敗
+#define LOGGING_ERR_SEC       5   // 記録間隔が 0
+int8_t Logging_Resume(uint16_t sec);
+// USB を抜いたら続きから記録するか (記録中に USB を挿したとき true のまま残る)
+bool Logging_WillResume(void);
+
+// 時計が合わせてあるとみなす下限 (2023-11-15)。リセット直後の時計は 0 から進むので、これより前なら未設定
+#define CLOCK_VALID_MIN  1700000000UL
+
 // ソフトウェア時計 (UNIX epoch秒) の設定/取得
 void     Clock_Set(uint32_t epoch);
 uint32_t Clock_Get(void);
 
-// 不具合の調査用の記録 (get_diag コマンドで返す)。電源を入れ直すまで残る。
+// 不具合の調査用の記録 (get_diag コマンドで返す)。起動ごとに 0 から数える (RAM はリセットで消される)。
 typedef struct {
     uint16_t magic;       // 有効な記録である印
     uint8_t  rstfr;       // 今回の起動のリセット要因 (RSTCTRL.RSTFR。ブートローダが消していれば 0)
     int8_t   usb_err;     // USB スタックが最後に止まったときのエラーコード (RETURN_CODE_t。無ければ 0)
     uint8_t  usb_errs;    // USB スタックが止まって作り直した回数
-    uint8_t  wdt_resets;  // ウォッチドッグでリセットした回数
+    uint8_t  wdt_resets;  // 今回の起動がウォッチドッグのリセットなら 1
     uint8_t  checks;      // 抜けの確認 (detach して UDTC を読む) をした回数
     uint16_t bus_resets;  // USB のバスリセットの回数
     uint16_t suspends;    // USB の Suspend の回数

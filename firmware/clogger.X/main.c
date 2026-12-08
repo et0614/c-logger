@@ -9,9 +9,10 @@
  *     USBをポーリングしてPCコマンドを処理。LEDは省電力のため1秒ごとに短く1回点滅(ハートビート)。
  *   ロギングモード (start_loggingで移行, isLogging=true):
  *     STANDBYスリープ + PIT(1秒)で定期計測。省電力のためLEDは消灯のまま(点滅しない)。
- *     USBは処理しない。
- *   共通: RSTボタンを押している間はLED点灯(計測できているか/生存の確認)。5秒以上の
- *         長押しでソフトウェアリセット → USB通信モードに戻る。
+ *     USBは処理しない。USB を挿すとリセットして USB通信モードに入り、抜くと続きから記録を再開する
+ *     (時計と「記録を続けるか」はリセットをまたいで残す。電池を抜くと両方消える)。
+ *   共通: ボタンを押すと状態を表示する。正常 (記録中で、時計・電池・メモリ・センサに問題なし) なら
+ *         押している間点灯、異常なら速く3回点滅する。ボタンを押したまま起動するとブートローダに入る。
  */
 
 // <editor-fold defaultstate="collapsed" desc="ヘッダインクルード">
@@ -50,16 +51,49 @@ static volatile bool process_usb_sec = false;  // USB通信モードの1秒ご�
 //電池不足継続タイマ[sec]
 static uint8_t lowBattery_timer = 0;
 
-//リセットボタン押し込み継続タイマ[sec]
-static uint8_t reset_timer = 0;
-
 //計測(ロギング)モードか否か。false = USB通信モード(既定)。
 static bool isLogging = false;
 
 //ソフトウェア時計 (UNIX epoch秒)。set_timeコマンドで設定し、PIT(1秒)の割り込みの中で進める。
 //(メインループで進めると、データの読み出しや消去でループが1秒以上ふさがったときに取りこぼす)
 //各レコードの時刻は start_dt + index*interval で復元するため start_dt の基準に使う。
+//USB の抜き挿しなどのソフトウェアリセットをまたいで残す。RAM はリセットのたびに 0 で消される
+//(ブートローダ euboot が自分の変数の領域を、XC8 の起動処理が変数の領域全体を消す) ので、
+//リセットの直前に EEPROM へ退避し (resetKeepClock)、起動時に読み戻す (diagBoot)。
+//電源が切れたとき (電池の抜き挿し・電圧低下) は 0 に戻す。
 static volatile uint32_t g_epoch = 0;
+
+//リセットで止まる時間の補正 [秒]。リセットすると 32kHz の水晶が止まり、起動し直すのに
+//CSUT = 64K クロック (2秒) かかる。その間 PIT が進まないので、起動時に足す。
+#define CLOCK_RESET_LOSS_SEC  2
+
+//USB を抜いたら (リセット後に) 記録を続けるか。時計と一緒に EEPROM へ退避してリセットをまたぐ。
+//記録の開始・再開で立て、stop_logging・消去で下ろす。値は壊れていても誤って立たないよう決まった値にする。
+#define RESUME_NONE    0x00
+#define RESUME_NORMAL  0xA5   // 通常の記録
+#define RESUME_RAW     0x5A   // 加速度の閾値を決める試験モード (motion_raw)
+static uint8_t s_resume = RESUME_NONE;
+
+//記録を再開するとき、前の区切りにつなげる (USB でつないでいた間を欠測で埋める) か。
+//つなげるときは、保存の時刻を前の区切りの時刻の格子 (start_dt + index*interval) にそろえる。
+static bool     s_grid = false;
+static uint32_t s_grid_dt = 0;    // 前の区切りの開始時刻
+static uint32_t s_grid_idx = 0;   // 前の区切りの開始 index
+static uint8_t  s_grid_fmt = 0;   // 前の区切りの記録の形式 (同じ形式のときだけつなげる)
+//欠測で埋める上限 [件]。これより長く空いたら新しい区切りにする (1分間隔で1日、1秒間隔で24分)。
+#define MAX_FILL_RECORDS  1440u
+
+//ボタンで確かめる状態 (正常なら押している間点灯、異常なら速く3回点滅)。毎秒 updateStatus で更新する。
+static volatile bool s_status_ok = false;
+static volatile bool s_blink_req = false;   // 異常の点滅をメインループで行う (割り込みの中で待たない)
+//電池の警告電圧 [mV]。CR2032 は 2.5V を切ると残りが少ない (放電カーブの膝。止めるのは 2.0V)
+#define BATT_WARN_MV  2500u
+//メモリの残りの警告 [秒]。残りがこれより短くなったら異常とする
+#define MEM_WARN_SEC  (7UL * 86400UL)
+//直近の電池電圧 [mV] (電池で動いているときに毎秒測る。USB 給電中は測らない)
+static uint16_t s_vbat_mV = 0xFFFF;
+static void updateStatus(void);
+static void blinkAbnormal(void);
 
 // USB が動いているか (attach してポーリングしている)。フラッシュの消去待ちの間のポーリングに使う。
 static bool s_usb_running = false;
@@ -103,10 +137,10 @@ static void watchdogSet(uint8_t period)
     _PROTECTED_WRITE(WDT.CTRLA, period);
 }
 
-// 不具合の調査用の記録 (get_diag で返す)。.noinit に置き、ソフトウェアリセットや
-// ウォッチドッグのリセットをまたいで残す。電源を入れ直すと消える。
+// 不具合の調査用の記録 (get_diag で返す)。起動ごとに 0 から数える
+// (RAM はリセットのたびに消されるので、リセットをまたいでは残らない)。
 #define DIAG_MAGIC  0xC10Eu  // Diag_t の並びを変えたら変える
-static Diag_t s_diag __attribute__((section(".noinit")));
+static Diag_t s_diag;
 
 Diag_t *Diag_Get(void) { return &s_diag; }
 
@@ -122,14 +156,37 @@ static void flashBusyHook(void)
 
 static void diagBoot(void)
 {
-    uint8_t rstfr = RSTCTRL.RSTFR;
+    // ブートローダ (euboot) はリセット要因を GPR0 に移して RSTFR を消すので、両方を見る
+    uint8_t rstfr = RSTCTRL.RSTFR | GPR.GPR0;
     RSTCTRL.RSTFR = rstfr; // 読んだ要因を消す (1 を書くと消える)
-    if (s_diag.magic != DIAG_MAGIC || (rstfr & (RSTCTRL_PORF_bm | RSTCTRL_BORF_bm)))
+    GPR.GPR0 = 0;
+
+    // 時計と「記録を続けるか」: 自分でかけたソフトウェアリセット (resetKeepClock) の後だけ、
+    // EEPROM の退避を読み戻し、止まっていた分を足す。電源が切れていた (POR/BOR)・書き込み (UPDI)・
+    // ウォッチドッグのリセットでは 0 のまま。退避は読んだら無効にする (どの起動でも読む)。
+    uint32_t epoch;
+    uint8_t resume;
+    bool kept = EM_takeKeep(&epoch, &resume);
+    if (kept && (rstfr & RSTCTRL_SWRF_bm) &&
+        !(rstfr & (RSTCTRL_PORF_bm | RSTCTRL_BORF_bm | RSTCTRL_UPDIRF_bm)))
     {
-        s_diag = (Diag_t){ .magic = DIAG_MAGIC };
+        if (epoch >= CLOCK_VALID_MIN) g_epoch = epoch + CLOCK_RESET_LOSS_SEC;
+        if (resume == RESUME_NORMAL || resume == RESUME_RAW) s_resume = resume;
     }
+
+    s_diag = (Diag_t){ .magic = DIAG_MAGIC };
     s_diag.rstfr = rstfr;
-    if ((rstfr & RSTCTRL_WDRF_bm) && s_diag.wdt_resets < 255) s_diag.wdt_resets++;
+    if (rstfr & RSTCTRL_WDRF_bm) s_diag.wdt_resets = 1;
+}
+
+// 時計と「記録を続けるか」を EEPROM に退避してから、ソフトウェアリセットする。
+// ファームウェアがかけるリセットは、すべてこれを通す (USB の接続・抜け)。
+static void resetKeepClock(void)
+{
+    cli();
+    EM_saveKeep(g_epoch, s_resume);
+    _PROTECTED_WRITE(RSTCTRL.SWRR, RSTCTRL_SWRST_bm);
+    while (true) ;
 }
 
 // </editor-fold>
@@ -204,12 +261,24 @@ int main(void)
         watchdogSet(WDT_PERIOD_8KCLK_gc); // 約8秒。USB_Comm_Pump が払う
     }
 
+    // 電池で起動し、記録を続けることになっていれば (記録中に USB を挿して抜いた)、続きから記録する。
+    // 時計がリセットをまたいで残っているので PC は要らない。続けられなければ (満杯など) 待機に入る。
+    if (!s_usb_active && s_resume != RESUME_NONE)
+    {
+        Measurement_SetMotionRaw(s_resume == RESUME_RAW);
+        if (Logging_Resume(EM_settings.interval) != LOGGING_OK) s_resume = RESUME_NONE;
+    }
+    updateStatus();
+
     // 10秒以上電圧不足が継続したら終了 (フラッシュ書込み中の電池切れによる破損を防ぐ)
     while (lowBattery_timer <= 10)
     {
+        // ボタンを押したときに異常だった: 速く3回点滅する
+        if (s_blink_req) blinkAbnormal();
+
         // USBが挿された: リセットして USB通信モードで起動し直す(記録中なら記録を終える)。
         // 割り込み内ではなくここで行い、Flash 書込みの途中でリセットしないようにする。
-        if (s_usb_plugged) _PROTECTED_WRITE(RSTCTRL.SWRR, RSTCTRL_SWRST_bm);
+        if (s_usb_plugged) resetKeepClock();
 
         //1秒毎の処理 (PITで process_logging_flag が立つ)
         if(process_logging_flag)
@@ -297,6 +366,7 @@ static void enterStandby(void)
     W25_PowerDown();                  // フラッシュを Power-down に (待機電流 typ 10uA → 1uA)
     Measurement_SensorPowerDown();    // CO2 センサを sleep に (電源投入後は idle 55uA のまま待っている → 1uA)
     s_standby = true;
+    s_status_ok = false;              // 記録していないので、ボタンを押すと異常 (点滅) を表示する
 }
 
 // UDTC(USB接続検出)のエッジ割り込み。立ち上がり(接続)でフラグを立てる。
@@ -323,7 +393,7 @@ static void checkUsbUnplugged(void)
     s_usb_running = false;
     USB_Comm_Disable();
     DELAY_milliseconds(200);
-    if (!UDTC_GetValue()) _PROTECTED_WRITE(RSTCTRL.SWRR, RSTCTRL_SWRST_bm);
+    if (!UDTC_GetValue()) resetKeepClock();
     usbStart();
 }
 
@@ -352,32 +422,56 @@ static void usbHeartbeat(void)
     turnOffGreenLED();
 }
 
-// RSTボタンのエッジ割り込み (PD6両エッジ)。押下/解放へ即時反応してLEDを点灯/消灯する。
-// (5秒長押しによるリセット判定は executeSecondlyTask のポーリングで行う)
-// 待機中 (記録していない) は、押したら短く2回点滅して消える。記録中 (押している間ずっと点灯) と
-// 見分けられるようにするため。電池だけで置いてある本体が記録しているかを、ボタンで確かめられる。
+// ボタンのエッジ割り込み (PD6両エッジ)。押したときの状態を LED で示す。
+//  ・正常 (記録中、または USB を抜けば記録を続ける。時計・電池・メモリ・センサに問題なし):
+//    押している間点灯
+//  ・異常 (記録していない、時計が消えた、電池が減った、メモリが残り少ない、センサが測れていない):
+//    押したときに速く3回点滅 (メインループの blinkAbnormal。割り込みの中では待たない)
+// 待機 (POWER-DOWN) からも、この割り込みで起きてメインループで点滅する。
 void rstButtonHandler(void)
 {
-    if (s_standby)
+    if (!RST_GetValue())  // 押した
     {
-        if (RST_GetValue()) return;           // 離したとき: 何もしない (点滅の後は消えている)
-        for (uint8_t i = 0; i < 2; i++)
-        {
-            turnOnGreenLED();
-            DELAY_milliseconds(120);
-            turnOffGreenLED();
-            DELAY_milliseconds(150);
-        }
-        // 離すまで待ち (最大5秒)、チャタリングが収まるのを待つ。押している間の再点滅を防ぐ
-        for (uint16_t t = 0; t < 500 && !RST_GetValue(); t++) DELAY_milliseconds(10);
-        DELAY_milliseconds(30);
-        // この割り込みの後でポートの割り込みフラグがまとめて消されるので、点滅中に USB が挿されていたら
-        // ここで拾う (拾わないとリセットされず待機のままになる)
-        if (UDTC_GetValue()) s_usb_plugged = true;
-        return;
+        if (s_status_ok) turnOnGreenLED();
+        else             s_blink_req = true;
     }
-    if (!RST_GetValue()) turnOnGreenLED();  // 押し込み(Low) → 点灯
-    else                 turnOffGreenLED(); // 解放(High)   → 消灯
+    else if (s_status_ok) // 離した
+    {
+        turnOffGreenLED();
+    }
+}
+
+// 異常の表示: 速く3回点滅する (約0.6秒)。1秒より短くして、記録中の毎秒の処理を飛ばさないようにする。
+// 点滅の間に押し直しやチャタリングで来た要求は捨てる。
+static void blinkAbnormal(void)
+{
+    for (uint8_t i = 0; i < 6; i++)
+    {
+        if (i & 1) turnOffGreenLED();
+        else       turnOnGreenLED();
+        for (uint8_t t = 0; t < 100; t++)
+        {
+            if (s_usb_running && !isLogging) USB_Comm_Pump();
+            DELAY_milliseconds(1);
+        }
+    }
+    turnOffGreenLED();
+    s_blink_req = false;
+    // 待機中に点滅している間に USB が挿されていたら拾う (拾わないとリセットされず待機のままになる)
+    if (!s_usb_active && UDTC_GetValue()) s_usb_plugged = true;
+}
+
+// ボタンで確かめる状態を更新する (毎秒と起動時)。
+static void updateStatus(void)
+{
+    bool ok = (s_resume != RESUME_NONE) && Clock_Get() >= CLOCK_VALID_MIN;
+    if (ok && isLogging)
+    {
+        uint16_t n = EM_settings.interval ? EM_settings.interval : 1;
+        uint32_t left = (rec_latest < MAX_RECORD_COUNT) ? (MAX_RECORD_COUNT - rec_latest) : 0;
+        ok = s_vbat_mV >= BATT_WARN_MV && Measurement_LastOk() && left >= MEM_WARN_SEC / n;
+    }
+    s_status_ok = ok;
 }
 
 // </editor-fold>
@@ -388,23 +482,15 @@ void executeSecondlyTask(void)
     if(isLowBattery()) lowBattery_timer++;
     else lowBattery_timer = 0;
 
-    // --- RSTボタン処理 & LED表示 -----------------------------------------
-    //  ・押している間 : LED点灯 (計測できているか/生存の確認用)
-    //  ・5秒以上長押し: ソフトウェアリセット → USB通信モードに戻る
-    //  ・非押し込み時 : USB通信モード=1秒ごとに1回点滅(省電力) / ロギングモード=消灯
+    // --- ボタン & LED表示 -----------------------------------------
+    //  ・押している間 : 正常なら点灯 (異常なら押したときに速く3回点滅。rstButtonHandler)
+    //  ・離しているとき: USB通信モード=1秒ごとに1回点滅(省電力) / ロギングモード=消灯
     if (!RST_GetValue())  // 押し込み中 (アクティブLow)
     {
-        turnOnGreenLED();
-        reset_timer++;
-        if (reset_timer >= 5)
-        {
-            while (!RST_GetValue()) ; // ボタンが離されるまで待ってからリセット
-            _PROTECTED_WRITE(RSTCTRL.SWRR, RSTCTRL_SWRST_bm);
-        }
+        if (s_status_ok) turnOnGreenLED();
     }
     else
     {
-        reset_timer = 0;
         if (isLogging) turnOffGreenLED();          // 計測モード: 消灯
         else           usbHeartbeat();             // USB通信モード: 1秒ごとに1回点滅(省電力)
     }
@@ -430,6 +516,8 @@ void executeSecondlyTask(void)
         else if (rec_latest < MAX_RECORD_COUNT) // 満杯でなければ計測を継続
         {
             uint16_t N = EM_settings.interval;
+            // 前の区切りにつなげるときは、区間の位相を時計から決めて、保存の時刻を前の区切りの格子にそろえる
+            if (s_grid) sec = (uint16_t)((Clock_Get() - s_grid_dt) % N);
             // 実効窓 = min(窓,間隔)。CO2なし版は平均する値が無い (温湿度は窓の最後の1回だけ使う) ので
             // 窓は1秒 = 区間の最後に1回だけ測る (5回測っても4回は捨てることになり、電池の無駄)。
             uint16_t win = Measurement_HasCO2() ? CO2_AVG_WINDOW_SEC : 1;
@@ -453,16 +541,32 @@ void executeSecondlyTask(void)
             {
                 if (!start_dt_set)
                 {
-                    // この区切りの1件目の時刻を「最初の保存(=区間終端)の今」で確定し、区切りの表に書き足す。
-                    // 以降の各レコード時刻は start_dt + (index - start_index)*interval で復元される。
-                    // 先頭から記録するときは、旧版の PC ツール向けに EEPROM の start_dt も書く。
                     uint32_t now = Clock_Get();
-                    if (rec_latest == 0)
+                    bool joined = false;
+                    if (s_grid && now >= s_grid_dt && s_grid_fmt == Measurement_RecordFormat())
                     {
-                        EM_settings.start_dt = now;
-                        EM_saveSettings();
+                        // 前の区切りにつなげる: この保存の index までを欠測で埋める
+                        // (USB でつないでいた間。区切りの表を使わないので、何度抜き挿ししても表が埋まらない)
+                        uint32_t target = s_grid_idx + (now - s_grid_dt) / N;
+                        if (target >= rec_latest && target - rec_latest <= MAX_FILL_RECORDS)
+                        {
+                            while (rec_latest < target && Measurement_StoreMissing()) ;
+                            joined = true;
+                        }
                     }
-                    Measurement_AddSegment(rec_latest, now, N);
+                    if (!joined)
+                    {
+                        // この区切りの1件目の時刻を「最初の保存(=区間終端)の今」で確定し、区切りの表に書き足す。
+                        // 以降の各レコード時刻は start_dt + (index - start_index)*interval で復元される。
+                        // 先頭から記録するときは、旧版の PC ツール向けに EEPROM の start_dt も書く。
+                        s_grid = false;
+                        if (rec_latest == 0)
+                        {
+                            EM_settings.start_dt = now;
+                            EM_saveSettings();
+                        }
+                        Measurement_AddSegment(rec_latest, now, N, Measurement_RecordFormat());
+                    }
                     start_dt_set = true;
                 }
                 Measurement_AvgStore();
@@ -483,11 +587,14 @@ void executeSecondlyTask(void)
     {
         sec = 0; //ロギング停止中はカウンタをリセット
     }
+
+    updateStatus();
 }
 
 // ロギング(計測)の開始/停止。USBコマンド(start_logging/stop_logging)から呼ばれる。
 // true でロギングモードに入ると、メインループはSTANDBYスリープ＋PIT定期計測に移行する。
-// 再びUSB通信したい場合はリセット(RST 5秒長押し等)でUSB通信モードに戻る。
+// 再びUSB通信したい場合は USB を挿し直す (リセットして USB通信モードに入る。抜くと続きから記録する)。
+// false は「USB を抜いても記録を続けない」にする (stop_logging・消去)。
 void setLoggingActive(bool on)
 {
     if (on) startLogging(false);
@@ -495,7 +602,51 @@ void setLoggingActive(bool on)
     {
         Measurement_SetFlashSleep(false);
         isLogging = false;
+        s_resume = RESUME_NONE;
     }
+}
+
+// 続きから記録する (resume_logging と、USB を抜いた後の自動の再開)。sec は記録間隔。
+// 前の区切りと同じ間隔で、空きが MAX_FILL_RECORDS 件以内なら、前の区切りにつなげて間を欠測で埋める。
+// そうでなければ区切りを1件書き足す (最初の保存のとき)。
+int8_t Logging_Resume(uint16_t sec)
+{
+    if (sec == 0) return LOGGING_ERR_SEC;
+    if (Clock_Get() < CLOCK_VALID_MIN) return LOGGING_ERR_TIME;
+
+    uint32_t count = W25_Count_Record();
+    if (count >= MAX_RECORD_COUNT) return LOGGING_ERR_FULL;
+
+    // FW 3.4.x 以前で記録したデータには区切りが無い。EEPROM の開始時刻と間隔を1件目の区切りとして先に残す
+    // (この後で間隔を書き換えるため)。もう1件分の空きも要る。
+    bool need_first = (count > 0 && Measurement_SegmentCount() == 0);
+
+    s_grid = false;
+    Segment_t last;
+    if (!need_first && count > 0 && Measurement_LastSegment(&last)
+        && last.interval == sec && count >= last.start_index)
+    {
+        uint32_t next_dt = last.start_dt + (count - last.start_index) * (uint32_t)sec; // 次の記録の時刻
+        int32_t d = (int32_t)(Clock_Get() - next_dt);
+        if (d >= -(int32_t)sec && d <= (int32_t)MAX_FILL_RECORDS * (int32_t)sec)
+        {
+            s_grid = true;
+            s_grid_dt = last.start_dt;
+            s_grid_idx = last.start_index;
+            s_grid_fmt = last.format;
+        }
+    }
+    if (!s_grid && Measurement_SegmentFree() < (need_first ? 2 : 1)) return LOGGING_ERR_SEGMENTS;
+    if (need_first && !Measurement_AddSegment(0, EM_settings.start_dt, EM_settings.interval, SEG_FORMAT_LEGACY))
+        return LOGGING_ERR_WRITE;
+
+    if (EM_settings.interval != sec)
+    {
+        EM_settings.interval = sec;
+        EM_saveSettings();
+    }
+    startLogging(true);
+    return LOGGING_OK;
 }
 
 // 記録を始める。append=false: 保存データを消して先頭から (start_logging)。
@@ -521,6 +672,9 @@ void startLogging(bool append)
     // 区切りの時刻 (この区切りの1件目の時刻) は、コンディショニング後の初回の保存で確定する
     // (executeSecondlyTask で start_dt_set を見て区切りの表に書き足す)
     start_dt_set = false;
+    if (!append) s_grid = false; // 先頭からは前の区切りにつなげない (Logging_Resume が決める)
+    // USB を挿して抜いた後も、続きから記録する
+    s_resume = Measurement_GetMotionRaw() ? RESUME_RAW : RESUME_NORMAL;
 
     // 記録中はフラッシュを書き込みの合間に Power-down にする
     Measurement_SetFlashSleep(true);
@@ -530,6 +684,11 @@ void startLogging(bool append)
 bool getLoggingActive(void)
 {
     return isLogging;
+}
+
+bool Logging_WillResume(void)
+{
+    return s_resume != RESUME_NONE;
 }
 
 // ソフトウェア時計 (UNIX epoch秒) の設定/取得。set_time / get_status から使う。
@@ -596,7 +755,8 @@ bool isLowBattery(void)
 {
     // USB給電中(UDTC=High)は電池を見ない。電池が無くても動き、そのとき VBAT は 0V になるため。
     if (UDTC_GetValue()) return false;
-    return getBatteryVoltage_mV() < 2000;
+    s_vbat_mV = getBatteryVoltage_mV(); // ボタンで状態を確かめるときにも使う (updateStatus)
+    return s_vbat_mV < 2000;
 }
 
 // 機体固有ID。AVRのシリコンシリアル(SIGROW.SERNUM, 16バイト)を FNV-1a(32bit)で
@@ -643,7 +803,7 @@ void showError(short int errNum)
         // (UDTC の立ち上がりでも起きるので、接続にはすぐ反応する)
         for (uint8_t i = 0; i < 3; i++)
         {
-            if (UDTC_GetValue()) _PROTECTED_WRITE(RSTCTRL.SWRR, RSTCTRL_SWRST_bm);
+            if (UDTC_GetValue()) resetKeepClock();
             set_sleep_mode(SLEEP_MODE_STANDBY);
             sleep_mode();
         }

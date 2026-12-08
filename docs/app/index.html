@@ -107,6 +107,7 @@
         <dt data-i18n="info_count"></dt><dd id="iCount"></dd>
         <dt data-i18n="info_period"></dt><dd id="iPeriod"></dd>
         <dt data-i18n="info_batt"></dt><dd id="iBatt"></dd>
+        <dt data-i18n="info_state"></dt><dd id="iState"></dd>
       </dl>
     </section>
 
@@ -236,14 +237,15 @@ const TEXT = {
     unplugged: "USB が抜かれました。", lost: "接続が切れました",
     not_clogger: "C-Logger ではない機器です", no_response: "{cmd}: 応答がありません",
     info_title: "機器の情報", info_id: "機体 ID", info_fw: "ファームウェア", info_sensor: "センサ",
-    info_now: "現在の値", info_count: "保存データ", info_period: "記録期間", info_batt: "電池電圧",
+    info_now: "現在の値", info_count: "保存データ", info_period: "記録期間", info_batt: "電池電圧", info_state: "記録",
+    state_paused: "一時停止中（USB ケーブルを抜くと続きから記録します）", state_stopped: "止まっています",
     sensor_co2: "CO2・温度・湿度", sensor_th: "温度・湿度", sensor_th_acc: "温度・湿度・動き（加速度）", sensor_ng: "計測できません",
     count_fmt: "{n} 件", count_interval: "（記録間隔 {s} 秒）",
     tab_log: "記録", tab_data: "データ", tab_live: "ライブ表示", tab_calib: "校正", tab_clock: "時計", tab_diag: "診断",
     sec: "秒", min: "分", temp: "温度", hum: "湿度",
     motion: "動き", moving: "動いた", still: "静止", motion_recent: "直近1分 {p}%",
     log_interval: "記録間隔", log_start: "記録を開始", log_resume: "続きから記録",
-    log_note: "「記録を開始」は、保存済みのデータを消去してから記録を始めます。「続きから記録」は、データを消さずに続きへ書き足します（つないでいた間は記録されません）。どちらも本体の時計をこのパソコンの時刻に合わせます。開始すると本体は USB から切り離されます。ケーブルを抜いて設置してください。",
+    log_note: "「記録を開始」は、保存済みのデータを消去してから記録を始めます。「続きから記録」は、データを消さずに続きへ書き足します（つないでいた間は記録されません）。どちらも本体の時計をこのパソコンの時刻に合わせます。開始すると本体は USB から切り離されます。ケーブルを抜いて設置してください。記録中の本体は、USB につないでいる間だけ記録を止め、ケーブルを抜くと自動で続きから記録します（ファームウェア 3.7.0 以降）。",
     resume_confirm: "保存済みのデータを残したまま、記録間隔 {s} 秒で続きから記録しますか？",
     resumed: "続きから記録を始めました。USB ケーブルを抜いて設置してください。",
     period_resumed: "（途中で {k} 回再開）",
@@ -309,14 +311,15 @@ const TEXT = {
     unplugged: "The USB cable was unplugged.", lost: "Connection lost",
     not_clogger: "This device is not a C-Logger", no_response: "{cmd}: no response",
     info_title: "Device", info_id: "Device ID", info_fw: "Firmware", info_sensor: "Sensors",
-    info_now: "Current reading", info_count: "Stored data", info_period: "Logged period", info_batt: "Battery",
+    info_now: "Current reading", info_count: "Stored data", info_period: "Logged period", info_batt: "Battery", info_state: "Logging",
+    state_paused: "Paused (continues when you unplug the USB cable)", state_stopped: "Stopped",
     sensor_co2: "CO2, temperature, humidity", sensor_th: "Temperature, humidity", sensor_th_acc: "Temperature, humidity, motion (accelerometer)", sensor_ng: "Cannot measure",
     count_fmt: "{n} records", count_interval: " (interval {s} s)",
     tab_log: "Logging", tab_data: "Data", tab_live: "Live view", tab_calib: "Calibration", tab_clock: "Clock", tab_diag: "Diagnostics",
     sec: "s", min: "min", temp: "Temperature", hum: "Humidity",
     motion: "Motion", moving: "Moving", still: "Still", motion_recent: "last 1 min {p}%",
     log_interval: "Logging interval", log_start: "Start logging", log_resume: "Continue logging",
-    log_note: "Start logging erases the stored data first. Continue logging keeps the data and appends to it (nothing is recorded while the logger is connected). Both set the logger's clock to this computer's time. Once started, the logger disconnects from USB. Unplug the cable and place the logger.",
+    log_note: "Start logging erases the stored data first. Continue logging keeps the data and appends to it (nothing is recorded while the logger is connected). Both set the logger's clock to this computer's time. Once started, the logger disconnects from USB. Unplug the cable and place the logger. A logger that was recording pauses only while connected and continues automatically when you unplug the cable (firmware 3.7.0 or later).",
     resume_confirm: "Keep the stored data and continue logging every {s} seconds?",
     resumed: "Logging continues. Unplug the USB cable and place the logger. ",
     period_resumed: " (resumed {k} times)",
@@ -403,6 +406,13 @@ const CO2_NONE = 0xFFFE;       // CO2なし版 (温湿度は有効)
 // 加速度計のある本体 (基板3.2, FW 3.6.0〜) の記録: CO2 の欄に MOTION_FLAG + 動いていた割合 (0〜10000 = 0〜100.00%)
 const MOTION_FLAG = 0x8000, MOTION_FULL = 10000;
 const isMotion = (v) => v >= MOTION_FLAG && v <= MOTION_FLAG + MOTION_FULL;
+// 試験モード (FW 3.6.0) の記録: 0xC000 以上。CO2 の値ではないので CO2 の列には出さない
+const MOTION_RAW_FLAG = 0xC000;
+// FW 3.7.0〜 は区切りごとに記録の形式を持つ (get_segments の4要素目)。
+// SEG_FORMAT_MOTION2: CO2 の欄 = 動いていた割合 (0〜200 = 0〜100%) << 8 | 揺れの強さ (0〜255)
+//   揺れの強さ: 平均 [mg] = MOTION2_MG_BASE × 2^(値 / MOTION2_STEPS)
+const SEG_FORMAT_LEGACY = 0, SEG_FORMAT_MOTION2 = 1;
+const MOTION2_FRAC_FULL = 200, MOTION2_MG_BASE = 4, MOTION2_STEPS = 32;
 const DUMP_CHUNK = 10000;      // dump_range 1回あたりのレコード数
 const FRC_SAMPLES = 40;        // CO2 の校正の前の計測回数 (STCC4 は 30 回以上必要)
 
@@ -621,6 +631,16 @@ function makeTimeline(segs) {
   };
 }
 
+// 同じく、レコードの記録の形式を求める関数を作る (3要素の区切りは従来の形式)
+function makeFormatOf(segs) {
+  let k = 0;
+  return (idx) => {
+    if (k > 0 && segs[k][0] > idx) k = 0;
+    while (k + 1 < segs.length && segs[k + 1][0] <= idx) k++;
+    return segs[k].length > 3 ? segs[k][3] : SEG_FORMAT_LEGACY;
+  };
+}
+
 // 区切りを読む。古いファームウェアは get_segments を持たないので、get_status の開始時刻と間隔を1件とする
 async function readSegments(status) {
   if (fwAtLeast(info.hello.fw, 3, 5, 0)) {
@@ -707,6 +727,9 @@ function renderInfo() {
     ? `${fmtTime(tl(0))} 〜 ${fmtTime(tl(n - 1))}` + (used > 1 ? t("period_resumed", { k: used - 1 }) : "")
     : "—";
   $("iBatt").textContent = `${(batt.vbat_mV / 1000).toFixed(2)} V`;
+  // FW 3.7.0 以降: 記録中に USB を挿した本体は、抜くと続きから記録する (get_status の resume)
+  $("iState").textContent = status.resume === true ? t("state_paused")
+    : status.resume === false ? t("state_stopped") : "—";
   $("clockCur").textContent = info.clockPpm === null ? "—" : t("clock_ppm", { p: signed(info.clockPpm, 0) });
   // CO2なし版では CO2 の欄を出さない
   $("lvCbox").hidden = hasCo2 === false;
@@ -785,7 +808,13 @@ async function readInfo() {
   const hello = await dev.request("hello");
   if (hello.device !== DEVICE_NAME) throw new Error(t("not_clogger"));
   const id = (await dev.request("get_id")).device_id;
-  const status = await dev.request("get_status");
+  let status = await dev.request("get_status");
+  // 一時停止中 (USB を抜くと続きから記録する) の本体は、時計をこのパソコンの時刻に合わせておく
+  // (時計のずれとリセットで止まった分を直す。保存済みの記録の時刻は変わらない)
+  if (status.resume === true && Math.abs(status.epoch - Date.now() / 1000) >= 2) {
+    await dev.request("set_time", { epoch: Math.floor(Date.now() / 1000) });
+    status = await dev.request("get_status");
+  }
   const batt = await dev.request("get_battery");
   const corr = makeCorrection(await dev.request("get_correction"));
   let clockPpm = null;
@@ -915,11 +944,15 @@ async function saveCsv() {
 
     const f2 = (v) => (v === null ? "" : v.toFixed(2));
     const f0 = (v) => (v === null ? "" : String(v));
-    // 加速度計のある本体 (基板3.2) は、最後の列に「動いていた割合 [%]」を足す
+    const segs = await readSegments(status);
+    // 加速度計のある本体 (基板3.2) は、最後の列に「動いていた割合 [%]」を足す。
+    // FW 3.7.0 以降の記録があれば「揺れの強さ [mg]」も足す
     const accel = info.hasAccel === true;
+    const inten = segs.some((s) => s.length > 3 && s[3] === SEG_FORMAT_MOTION2);
     const parts = ["index,epoch,datetime,temp_C,hum_pct,co2_ppm,temp_raw_C,hum_raw_pct,co2_raw_ppm"
-      + (accel ? ",moving_pct" : "") + "\r\n"];
-    const tl = makeTimeline(await readSegments(status));
+      + (accel ? ",moving_pct" : "") + (inten ? ",motion_mg" : "") + "\r\n"];
+    const tl = makeTimeline(segs);
+    const fmtOf = makeFormatOf(segs);
     let failed = 0;
 
     for (let start = 0; start < total; start += DUMP_CHUNK) {
@@ -934,20 +967,27 @@ async function saveCsv() {
       for (let i = 0; i < hdr.count; i++) {
         const o = i * size;
         const co2raw = view.getUint16(o + 4, true);
-        let tv = null, hv = null, cv = null, mv = null;
+        const idx = start + i, fmt = fmtOf(idx);
+        let tv = null, hv = null, cv = null, mv = null, iv = null;
         if (co2raw === CO2_INVALID) {
           failed++;
         } else {
           tv = view.getInt16(o, true) / 100;
           hv = view.getUint16(o + 2, true) / 100;
-          if (isMotion(co2raw)) mv = (co2raw - MOTION_FLAG) / 100;
-          else cv = co2raw === CO2_NONE ? null : co2raw;
+          if (fmt === SEG_FORMAT_MOTION2) {
+            if (co2raw !== CO2_NONE) {
+              mv = (co2raw >> 8) * 100 / MOTION2_FRAC_FULL;
+              iv = MOTION2_MG_BASE * Math.pow(2, (co2raw & 0xFF) / MOTION2_STEPS);
+            }
+          } else if (isMotion(co2raw)) mv = (co2raw - MOTION_FLAG) / 100;
+          else if (co2raw !== CO2_NONE && co2raw < MOTION_RAW_FLAG) cv = co2raw;
         }
-        const idx = start + i, ts = tl(idx);
+        const ts = tl(idx);
         const row = [idx, ts, fmtTime(ts),
           f2(info.corr.apply("temp", tv)), f2(info.corr.apply("hum", hv)), f0(info.corr.apply("co2", cv)),
           f2(tv), f2(hv), f0(cv)];
         if (accel) row.push(f2(mv));
+        if (inten) row.push(iv === null ? "" : iv.toFixed(1));
         lines.push(row.join(","));
       }
       parts.push(lines.join("\r\n") + "\r\n");

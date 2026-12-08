@@ -68,6 +68,14 @@ MOTION_FLAG = 0x8000
 MOTION_FULL = 10000
 # 閾値を決めるための試験モード (FW 3.6.0〜, start --motion-raw): MOTION_RAW_FLAG | 最大[16mg] << 7 | 平均[4mg]
 MOTION_RAW_FLAG = 0xC000
+# 区切りの記録の形式 (get_segments の4要素目。FW 3.7.0〜。それより前は3要素で、従来の形式)
+SEG_FORMAT_LEGACY = 0
+# 加速度計のある CO2なし版 (FW 3.7.0〜): CO2 の欄 = 動いていた割合 (0〜200 = 0〜100%) << 8 | 揺れの強さ (0〜255)
+# 揺れの強さ: 平均 [mg] = MOTION2_MG_BASE × 2^(値 / MOTION2_STEPS)
+SEG_FORMAT_MOTION2 = 1
+MOTION2_FRAC_FULL = 200
+MOTION2_MG_BASE = 4.0
+MOTION2_STEPS = 32.0
 
 DUMP_CHUNK = 10000  # dump_range 1回あたりのレコード数 (60KB)
 
@@ -116,14 +124,27 @@ class Correction:
         return f"a = {a:.5f}  b = {b:+.2f} {self.UNITS[key]}"
 
 
-def is_motion(co2):
-    """CO2 の欄が加速度計の記録 (動いていた割合) か"""
+def is_motion(co2, fmt=SEG_FORMAT_LEGACY):
+    """CO2 の欄が加速度計の記録 (動いていた割合) か。fmt は区切りの記録の形式"""
+    if fmt == SEG_FORMAT_MOTION2:
+        return co2 < CO2_NONE
     return MOTION_FLAG <= co2 <= MOTION_FLAG + MOTION_FULL
 
 
-def decode_motion(co2):
+def decode_motion(co2, fmt=SEG_FORMAT_LEGACY):
     """CO2 の欄 → 動いていた割合 [%] (加速度計の記録でなければ None)"""
-    return (co2 - MOTION_FLAG) / 100.0 if is_motion(co2) else None
+    if not is_motion(co2, fmt):
+        return None
+    if fmt == SEG_FORMAT_MOTION2:
+        return (co2 >> 8) * 100.0 / MOTION2_FRAC_FULL
+    return (co2 - MOTION_FLAG) / 100.0
+
+
+def decode_intensity(co2, fmt=SEG_FORMAT_LEGACY):
+    """CO2 の欄 → 揺れの強さ (高域通過フィルタ後の加速度の平均) [mg]。FW 3.7.0〜 の形式だけ。無ければ None"""
+    if fmt != SEG_FORMAT_MOTION2 or co2 >= CO2_NONE:
+        return None
+    return MOTION2_MG_BASE * 2 ** ((co2 & 0xFF) / MOTION2_STEPS)
 
 
 def is_motion_raw(co2):
@@ -138,11 +159,13 @@ def decode_motion_raw(co2):
     return ((co2 >> 7) & 0x7F) * 16, (co2 & 0x7F) * 4
 
 
-def decode_record(temp, hum, co2):
+def decode_record(temp, hum, co2, fmt=SEG_FORMAT_LEGACY):
     """生の値 → (temp_C, hum_pct, co2_ppm)。欠測は (None, None, None)、
     CO2なし版 (加速度計の記録を含む) は co2_ppm=None。動いていた割合は decode_motion で読む。"""
     if co2 == CO2_INVALID:
         return None, None, None
+    if fmt == SEG_FORMAT_MOTION2:
+        return temp / 100.0, hum / 100.0, None
     return temp / 100.0, hum / 100.0, None if (co2 == CO2_NONE or is_motion(co2) or is_motion_raw(co2)) else co2
 
 
@@ -394,6 +417,17 @@ def record_times(segs, n):
     return out
 
 
+def record_formats(segs, n):
+    """区切り segs から、レコード 0〜n-1 の記録の形式を返す (FW 3.6.0 以前の区切りは SEG_FORMAT_LEGACY)"""
+    out = []
+    k = 0
+    for i in range(n):
+        while k + 1 < len(segs) and segs[k + 1][0] <= i:
+            k += 1
+        out.append(segs[k][3] if len(segs[k]) > 3 else SEG_FORMAT_LEGACY)
+    return out
+
+
 def write_csv(path, segs, recs, corr=None):
     """CSV を書く。補正後の値 (temp_C, hum_pct, co2_ppm) と補正前の値 (*_raw) を並べる。
     segs は記録の区切り (CLogger.get_segments)"""
@@ -401,25 +435,33 @@ def write_csv(path, segs, recs, corr=None):
     f2 = lambda v: "" if v is None else f"{v:.2f}"  # noqa: E731
     f0 = lambda v: "" if v is None else str(v)      # noqa: E731
     times = record_times(segs, len(recs))
+    fmts = record_formats(segs, len(recs))
     # 加速度計のある本体 (基板3.2) の記録があれば、最後の列に「動いていた割合 [%]」を足す
-    accel = any(is_motion(r[2]) for r in recs)
+    accel = any(is_motion(r[2], f) for r, f in zip(recs, fmts))
+    # FW 3.7.0 以降の記録があれば、揺れの強さ [mg] も足す
+    inten = any(f == SEG_FORMAT_MOTION2 for f in fmts)
     # 試験モード (start --motion-raw) の記録があれば、揺れの最大と平均 [mg] を足す
-    raw = any(is_motion_raw(r[2]) for r in recs)
+    # (FW 3.7.0 以降の形式は値の範囲が重なるので、従来の形式の区切りだけを見る)
+    raw = any(is_motion_raw(r[2]) and f == SEG_FORMAT_LEGACY for r, f in zip(recs, fmts))
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["index", "epoch", "datetime", "temp_C", "hum_pct", "co2_ppm",
                     "temp_raw_C", "hum_raw_pct", "co2_raw_ppm"] + (["moving_pct"] if accel else [])
+                   + (["motion_mg"] if inten else [])
                    + (["peak_mg", "mean_mg"] if raw else []))
         for i, (temp, hum, co2) in enumerate(recs):
             ts = times[i]
-            t, h, c = decode_record(temp, hum, co2)
+            t, h, c = decode_record(temp, hum, co2, fmts[i])
             row = [i, ts, fmt_time(ts),
                    f2(corr.apply("temp", t)), f2(corr.apply("hum", h)), f0(corr.apply("co2", c)),
                    f2(t), f2(h), f0(c)]
             if accel:
-                row.append(f2(decode_motion(co2)))
+                row.append(f2(decode_motion(co2, fmts[i])))
+            if inten:
+                v = decode_intensity(co2, fmts[i])
+                row.append("" if v is None else f"{v:.1f}")
             if raw:
-                pk, mn = decode_motion_raw(co2)
+                pk, mn = decode_motion_raw(co2) if fmts[i] == SEG_FORMAT_LEGACY else (None, None)
                 row += [f0(pk), f0(mn)]
             w.writerow(row)
 

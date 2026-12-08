@@ -107,7 +107,7 @@ void TWI0_Initialize(void)
     TWI0.DBGCTRL = 0x0;
 
     // Host Baud Rate Control
-    TWI0.MBAUD = (uint8_t)TWI0_BAUD(100671, 0.1);
+    TWI0.MBAUD = (uint8_t)TWI0_BAUD(410958, 0.1);
 
     // Host Address
     TWI0.MADDR = 0x0;
@@ -139,7 +139,7 @@ void TWI0_Deinitialize(void)
     TWI0.DBGCTRL = 0x00;
     
     // Host Baud Rate Control
-    TWI0.MBAUD = (uint8_t)TWI0_BAUD(100671, 0.1);
+    TWI0.MBAUD = (uint8_t)TWI0_BAUD(410958, 0.1);
     
     // ENABLE enabled; QCEN disabled; RIEN false; SMEN disabled; TIMEOUT DISABLED; WIEN false; 
     TWI0.MCTRLA = 0x00;

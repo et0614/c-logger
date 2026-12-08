@@ -23,6 +23,17 @@ typedef struct {
 #define ADDR_SETTINGS  (EEPROM_BASE_ADDR + offsetof(EepromMap, settings))
 #define ADDR_CALIB     (EEPROM_BASE_ADDR + offsetof(EepromMap, calib))
 
+// リセットをまたぐ退避 (EM_saveKeep / EM_takeKeep)。EepromMap の後ろに離して置く
+// (EepromMap が伸びても重ならないように。並びの版を上げても、ここは既定値で消さない)
+typedef struct {
+    uint32_t epoch;
+    uint8_t  resume;
+    uint8_t  valid;   // KEEP_VALID なら有効。読み戻したら 0 にする
+    uint8_t  crc;
+} KeepBlock;
+#define ADDR_KEEP   (EEPROM_BASE_ADDR + 0x80)
+#define KEEP_VALID  0xA5
+
 MeasurementSettings EM_settings;
 Calibration EM_calib;
 
@@ -91,6 +102,25 @@ void EM_saveCalibration(void)
 {
     EM_calib.crc = crc_of(&EM_calib, sizeof(EM_calib));
     write_block(&EM_calib, ADDR_CALIB, sizeof(EM_calib));
+}
+
+void EM_saveKeep(uint32_t epoch, uint8_t resume)
+{
+    KeepBlock k = { .epoch = epoch, .resume = resume, .valid = KEEP_VALID };
+    k.crc = crc_of(&k, sizeof(k));
+    write_block(&k, ADDR_KEEP, sizeof(k));
+}
+
+bool EM_takeKeep(uint32_t *epoch, uint8_t *resume)
+{
+    KeepBlock k;
+    read_block(&k, ADDR_KEEP, sizeof(k));
+    if (k.valid != KEEP_VALID || k.crc != crc_of(&k, sizeof(k))) return false;
+    write_byte(ADDR_KEEP + offsetof(KeepBlock, valid), 0);
+    while (EEPROM_IsBusy());
+    *epoch = k.epoch;
+    *resume = k.resume;
+    return true;
 }
 
 void EM_loadEEPROM(void)

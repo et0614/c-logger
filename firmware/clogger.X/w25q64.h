@@ -75,6 +75,14 @@ typedef struct __attribute__((packed)) {
 #define MOTION_RAW_FLAG     0xC000u
 #define MOTION_RAW_PEAK_MAX 127u
 #define MOTION_RAW_MEAN_MAX 125u
+// 形式 SEG_FORMAT_MOTION2 の区切り (measurement.h) の co2_ppm: 割合 << 8 | 強さ。
+// 割合: 記録間隔のうち動きを検出した秒の割合 (0..MOTION2_FRAC_FULL = 0..100%、0.5% 刻み)。
+// 強さ: 高域通過フィルタ後の加速度 (各サンプルの3軸の絶対値の最大) の平均を対数で表した値。
+//   平均 [mg] = MOTION2_MG_BASE × 2^(強さ / MOTION2_STEPS)。0..255 = 4mg〜約1000mg (1段 約2.2%)。
+// 割合は 200 以下なので上位8ビットが 0xFF になることはなく、CO2_NONE / CO2_INVALID と重ならない。
+#define MOTION2_FRAC_FULL  200u
+#define MOTION2_MG_BASE    4.0f
+#define MOTION2_STEPS      32.0f
 
 /**
  * @brief レコード番号をもとにアドレスを出力する

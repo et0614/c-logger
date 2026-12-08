@@ -109,6 +109,7 @@ bool Measurement_HasMotion(void);
 /// 閾値を決めるための試験モードにするか (記録開始の前に呼ぶ。加速度計の初期化で反映する)。
 /// 試験モードの記録は、動いていた割合の代わりに、揺れの最大と平均を記録する (w25q64.h の MOTION_RAW_FLAG)
 void Measurement_SetMotionRaw(bool on);
+bool Measurement_GetMotionRaw(void);
 
 /// 試験用 (USB 接続中の確認): start なら試験モードにして加速度計を設定し直す。
 /// 前回からの サンプル数・最大 [16mg]・平均 [4mg] を返す。@return false: 加速度計なし/試験モードでない
@@ -173,6 +174,13 @@ void Measurement_AvgSample(void);
 /// @return true:保存成功, false:Flash満杯 or 書込み失敗
 bool Measurement_AvgStore(void);
 
+/// 欠測レコード (温湿度 0、co2_ppm = CO2_INVALID) を1件書いて rec_latest を1進める。
+/// USB でつないでいた間など、記録できなかった区間を埋めて「時刻 = 区切りの開始 + index*間隔」を保つ。
+bool Measurement_StoreMissing(void);
+
+/// 直前の保存で計測できたか (欠測でなかったか)。ボタンで状態を確かめるときに使う。
+bool Measurement_LastOk(void);
+
 // ====== 記録の区切り (追記での記録再開) ======
 // 記録を再開するたびに「何番目のレコードから、何時に、何秒間隔で」を1件ずつフラッシュ先頭の
 // 4KB (SEGMENT_TABLE_ADDR) に書き足す。レコード i の時刻は、start_index <= i を満たす最後の区切りから
@@ -185,7 +193,18 @@ typedef struct {
     uint32_t start_index;  // この区切りの最初のレコードの番号
     uint32_t start_dt;     // そのレコードの時刻 (UNIX秒。記録間隔の終わりの時刻)
     uint16_t interval;     // 記録間隔 [秒]
+    uint8_t  format;       // 記録の形式 (SEG_FORMAT_*。FW 3.6.0 以前の区切りは 0)
 } Segment_t;
+
+// 区切りの記録の形式 (区切りの表の予備バイトに書く)。co2_ppm 欄の読み方を決める。
+//  SEG_FORMAT_LEGACY : CO2 [ppm]、または欄の上位ビットで見分ける値 (CO2_NONE・MOTION_FLAG・MOTION_RAW_FLAG。w25q64.h)
+//  SEG_FORMAT_MOTION2: 加速度計のある CO2なし版 (FW 3.7.0〜)。上位8ビット = 動いていた割合 (0〜200 = 0〜100%)、
+//                      下位8ビット = 揺れの強さ (MOTION2_*。w25q64.h)。欠測は CO2_INVALID、加速度計が読めなければ CO2_NONE
+#define SEG_FORMAT_LEGACY   0
+#define SEG_FORMAT_MOTION2  1
+
+/// 今の設定で書く記録の形式 (加速度計の有無は Measurement_Initialize の後で決まる)
+uint8_t Measurement_RecordFormat(void);
 
 #define SEGMENT_MAX  (4096 / 16)
 
@@ -197,10 +216,13 @@ bool Measurement_SegmentNext(uint16_t *slot, Segment_t *out);
 uint16_t Measurement_SegmentCount(void);
 
 /// 区切りを1件書き足す。@return false: 表が満杯 or 書き込み失敗
-bool Measurement_AddSegment(uint32_t start_index, uint32_t start_dt, uint16_t interval);
+bool Measurement_AddSegment(uint32_t start_index, uint32_t start_dt, uint16_t interval, uint8_t format);
 
 /// 区切りを書き足せる残りの件数
 uint16_t Measurement_SegmentFree(void);
+
+/// 最後の区切りを読む。区切りが無ければ false。
+bool Measurement_LastSegment(Segment_t *out);
 
 /// 保存済みデータを消去する (メモリ初期化)。使用済みの領域と区切りの表を物理消去し、
 /// rec_latest を 0 に戻す。空き判定(humidity==0xFFFF)が正しく働くよう物理消去する。

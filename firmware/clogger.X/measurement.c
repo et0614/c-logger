@@ -5,6 +5,7 @@
 #include "crc.h"
 #include "mcc_generated_files/timer/delay.h"
 #include <avr/wdt.h> // wdt_reset
+#include <math.h>    // logf (揺れの強さの対数)
 
 // STCC4 single-shot 計測の完了待ち時間 [ms] (datasheet: 約500ms)
 #define STCC4_SINGLE_SHOT_MS  500
@@ -95,7 +96,7 @@ static bool SHT4X_read(float *temperature, float *humidity)
 #define SC7A_CFG_OR_HIGH  0x2A   // X・Y・Z のどれかが閾値を超えたら (OR、各軸の高イベント)
 #define SC7A_SRC_IA       0x40   // AOI1_SRC: 検出あり
 
-// 揺れの大きさを記録する試験モード (閾値を決めるため) で使う FIFO の設定
+// 揺れの大きさを測るための FIFO の設定 (FW 3.7.0〜 は常に使う。揺れの強さの記録と、試験モード)
 #define SC7A_FIFO_CTRL    0x2E
 #define SC7A_FIFO_SRC     0x2F
 #define SC7A_REG2_HPF_FDS 0x19   // SC7A_REG2_HPF + FDS: 高域通過フィルタを通したデータを出力レジスタと FIFO にも出す
@@ -103,16 +104,23 @@ static bool SHT4X_read(float *temperature, float *humidity)
 #define SC7A_FIFO_STREAM  0x80   // Stream モード (満杯なら古いものから捨てる)
 #define SC7A_FIFO_FSS     0x1F   // FIFO_SRC: 溜まっている組数
 #define SC7A_FIFO_EMPTY   0x20
+#define SC7A_FIFO_DATA    0x69   // 読むと FIFO から X・Y・Z の順に取り出せる (続けて読めば次の組へ進む)
+#define SC7A_REG3_FIFO8   0x01   // CTRL_REG3 の FIFO_MODE: FIFO_DATA を1組3バイト (各軸の上位8ビット) にする
+#define SC7A_FIFO_MAX     32     // FIFO に溜められる組数
 
-/// 動きと見なす加速度の変化の閾値 (1 = 16mg @±2g)。実機で調整する。
-#define MOTION_THS        4      // 64mg
+/// 動きと見なす加速度の変化の閾値 (1 = 16mg @±2g)。AOI1 は閾値を「超えた」ときに検出する。
+/// カバンに入れて持ち歩いた試験 (2026-12-07〜08、1秒ごと) で、超えた秒の割合は
+/// 静止 0〜0.7%、電車 11〜19%、歩行 99〜100% (閾値 64mg では静止でも 3〜5%)。
+#define MOTION_THS        8      // 128mg
 
 static uint8_t  s_accel_addr = 0;  // 0 = 加速度計なし
 static uint16_t s_motion_n   = 0;  // 今の記録間隔で見た秒数
 static uint16_t s_motion_hit = 0;  // そのうち動きを検出した秒数
 
-// 試験モード: 記録間隔ごとに、高域通過フィルタ後の加速度 (各サンプルの3軸の絶対値の最大) の最大と平均を記録する
+// 高域通過フィルタ後の加速度 (各サンプルの3軸の絶対値の最大) の最大と合計。記録間隔ごとに数え直す。
+// 通常は平均を「揺れの強さ」として記録し、試験モード (s_motion_raw) では最大と平均を記録する
 static bool     s_motion_raw = false;
+static bool     s_last_ok = true;   // 直前の保存で計測できたか (Measurement_LastOk)
 static uint8_t  s_raw_peak   = 0;  // 最大 [16mg]
 static uint32_t s_raw_sum    = 0;  // 合計 [16mg]
 static uint16_t s_raw_n      = 0;  // サンプル数
@@ -129,24 +137,28 @@ static bool sc7aRead(uint8_t reg, uint8_t *buf, uint8_t n)
     return I2C_WriteRead(s_accel_addr, &sub, 1, buf, n);
 }
 
-// 試験モード: FIFO に溜まったサンプルを全部読み、最大と合計に足す。
-// 1組は OUT_X_L..OUT_Z_H の6バイト (低消費電力モードの 8bit 値は各軸の上位バイト)。読むと FIFO から取り出される。
+// FIFO に溜まったサンプルを全部読み、最大と合計に足す (毎秒)。
+// 組数を FIFO_SRC で調べ、FIFO_DATA (0x69) を組数×3 バイト、1回の I2C 通信でまとめて読む
+// (1組ずつ OUT_X_L..OUT_Z_H を読むと、毎秒12回あまりの通信で CPU が約20ms 起きたままになり、
+// 平均電流が約50uA 増えた)。FIFO_MODE=1 で1組は3バイト (各軸の上位8ビット = 低消費電力モードの値)。
+// FIFO_DATA は自動で次へ進むので、サブアドレスの連続読みのビット (SC7A_AUTO_INC) は付けない。
 static void accelDrainFifo(void)
 {
+    static uint8_t buf[SC7A_FIFO_MAX * 3];
     uint8_t src;
-    for (uint8_t guard = 0; guard < 40; guard++) // FIFO は最大32組
+    for (uint8_t guard = 0; guard < 2; guard++) // 読む間に溜まった分のため、もう1回まで
     {
         if (!sc7aRead(SC7A_FIFO_SRC, &src, 1) || (src & SC7A_FIFO_EMPTY)) return;
         uint8_t k = src & SC7A_FIFO_FSS;
-        if (k == 0) k = 1; // 満杯 (32組) のときは FSS が 0 になりうる
-        while (k--)
+        if (k == 0) k = SC7A_FIFO_MAX; // 空でなく FSS が 0 なら満杯 (32組)
+        const uint8_t sub = SC7A_FIFO_DATA;
+        if (!I2C_WriteRead(s_accel_addr, &sub, 1, buf, (size_t)k * 3)) return;
+        for (uint8_t i = 0; i < k; i++)
         {
-            uint8_t b[6];
-            if (!sc7aRead(SC7A_OUT_X_L, b, sizeof(b))) return;
             uint8_t m = 0;
-            for (uint8_t a = 1; a < 6; a += 2)
+            for (uint8_t a = 0; a < 3; a++)
             {
-                int8_t v = (int8_t)b[a];
+                int8_t v = (int8_t)buf[i * 3 + a];
                 uint8_t u = (v < 0) ? (uint8_t)(-(int16_t)v) : (uint8_t)v;
                 if (u > m) m = u;
             }
@@ -173,14 +185,14 @@ static void accelInit(void)
     }
     if (s_accel_addr == 0) return;
 
-    // 試験モードでは、高域通過フィルタ後のデータを FIFO に溜める (AOI1 の検出は本番と同じ設定のまま)
+    // 高域通過フィルタ後のデータを FIFO に溜め、揺れの強さを測る。動きの検出 (AOI1) も同じフィルタを通す
     bool ok = sc7aWrite(SC7A_CTRL_REG1, SC7A_REG1_OFF)
            && sc7aWrite(SC7A_FIFO_CTRL, 0)  // Bypass にして FIFO を空にする
-           && sc7aWrite(SC7A_CTRL_REG2, s_motion_raw ? SC7A_REG2_HPF_FDS : SC7A_REG2_HPF)
-           && sc7aWrite(SC7A_CTRL_REG3, SC7A_REG3_INT1)
+           && sc7aWrite(SC7A_CTRL_REG2, SC7A_REG2_HPF_FDS)
+           && sc7aWrite(SC7A_CTRL_REG3, SC7A_REG3_INT1 | SC7A_REG3_FIFO8)
            && sc7aWrite(SC7A_CTRL_REG4, SC7A_REG4_2G)
-           && sc7aWrite(SC7A_CTRL_REG5, s_motion_raw ? SC7A_REG5_FIFO : SC7A_REG5_LATCH)
-           && sc7aWrite(SC7A_FIFO_CTRL, s_motion_raw ? SC7A_FIFO_STREAM : 0)
+           && sc7aWrite(SC7A_CTRL_REG5, SC7A_REG5_FIFO)
+           && sc7aWrite(SC7A_FIFO_CTRL, SC7A_FIFO_STREAM)
            && sc7aWrite(SC7A_AOI1_THS, MOTION_THS)
            && sc7aWrite(SC7A_AOI1_DUR, 0)
            && sc7aWrite(SC7A_AOI1_CFG, SC7A_CFG_OR_HIGH)
@@ -189,7 +201,7 @@ static void accelInit(void)
     DELAY_milliseconds(200); // 高域通過フィルタが落ち着くのを待ち、起動直後の検出を読み捨てる
     uint8_t b[2];
     (void)sc7aRead(SC7A_AOI1_CFG, b, sizeof(b));
-    if (s_motion_raw) accelDrainFifo(); // 起動直後のサンプルも捨てる
+    accelDrainFifo(); // 起動直後のサンプルも捨てる
     s_raw_peak = 0; s_raw_sum = 0; s_raw_n = 0;
 }
 
@@ -224,10 +236,15 @@ void Measurement_SetMotionRaw(bool on)
     s_motion_raw = on;
 }
 
+bool Measurement_GetMotionRaw(void)
+{
+    return s_motion_raw;
+}
+
 void Measurement_MotionPoll(void)
 {
     if (s_accel_addr == 0) return;
-    if (s_motion_raw) accelDrainFifo();
+    accelDrainFifo();
     int8_t m = accelMoved();
     if (m < 0 || s_motion_n == 0xFFFF) return;
     s_motion_n++;
@@ -279,8 +296,21 @@ bool Measurement_AccelDebug(int16_t ths, int8_t xyz[3], int8_t *moved, uint8_t *
     return true;
 }
 
-// 記録の co2_ppm 欄に入れる値 (CO2なし版)。加速度計があれば動いていた割合、無ければ CO2_NONE。
-// 呼ぶと次の記録間隔のために数え直す。
+uint8_t Measurement_RecordFormat(void)
+{
+    return (!s_has_co2 && s_accel_addr != 0 && !s_motion_raw) ? SEG_FORMAT_MOTION2 : SEG_FORMAT_LEGACY;
+}
+
+// 揺れの強さ (平均 [mg]) を対数の 0..255 にする (w25q64.h の MOTION2_*)
+static uint8_t motionIntensityCode(float mg)
+{
+    if (mg <= MOTION2_MG_BASE) return 0;
+    float c = logf(mg / MOTION2_MG_BASE) * (MOTION2_STEPS / 0.69314718f) + 0.5f;
+    return (c >= 255.0f) ? 255 : (uint8_t)c;
+}
+
+// 記録の co2_ppm 欄に入れる値 (CO2なし版)。加速度計があれば 動いていた割合 << 8 | 揺れの強さ
+// (SEG_FORMAT_MOTION2)、無ければ CO2_NONE。呼ぶと次の記録間隔のために数え直す。
 // 試験モードでは MOTION_RAW_FLAG | 最大 [16mg] << 7 | 平均 [4mg] (w25q64.h)。
 static uint16_t motionField(void)
 {
@@ -296,7 +326,11 @@ static uint16_t motionField(void)
         }
     }
     else if (s_accel_addr != 0 && s_motion_n > 0)
-        v = (uint16_t)(MOTION_FLAG + ((uint32_t)s_motion_hit * MOTION_FULL + s_motion_n / 2) / s_motion_n);
+    {
+        uint16_t frac = (uint16_t)(((uint32_t)s_motion_hit * MOTION2_FRAC_FULL + s_motion_n / 2) / s_motion_n);
+        uint8_t code = s_raw_n ? motionIntensityCode((float)s_raw_sum * 16.0f / (float)s_raw_n) : 0;
+        v = (uint16_t)((frac << 8) | code);
+    }
     Measurement_MotionReset();
     return v;
 }
@@ -591,10 +625,20 @@ bool Measurement_SegmentNext(uint16_t *slot, Segment_t *out)
             out->start_index = s.start_index;
             out->start_dt = s.start_dt;
             out->interval = s.interval;
+            out->format = s.reserved[0];
             return true;
         }
     }
     return false;
+}
+
+bool Measurement_LastSegment(Segment_t *out)
+{
+    uint16_t slot = 0;
+    Segment_t seg;
+    bool found = false;
+    while (Measurement_SegmentNext(&slot, &seg)) { *out = seg; found = true; }
+    return found;
 }
 
 uint16_t Measurement_SegmentCount(void)
@@ -621,7 +665,7 @@ uint16_t Measurement_SegmentFree(void)
     return SEGMENT_MAX - firstEmptySlot();
 }
 
-bool Measurement_AddSegment(uint32_t start_index, uint32_t start_dt, uint16_t interval)
+bool Measurement_AddSegment(uint32_t start_index, uint32_t start_dt, uint16_t interval, uint8_t format)
 {
     uint16_t slot = firstEmptySlot();
     if (slot >= SEGMENT_MAX) return false;
@@ -631,7 +675,7 @@ bool Measurement_AddSegment(uint32_t start_index, uint32_t start_dt, uint16_t in
         .start_dt = start_dt,
         .interval = interval,
         .magic = SEG_MAGIC,
-        .reserved = { 0, 0, 0 },
+        .reserved = { format, 0, 0 },  // [0] = 記録の形式 (FW 3.6.0 以前は 0)
     };
     s.crc = CRC_calc8((uint8_t *)&s, sizeof(s) - 1);
 
@@ -658,6 +702,7 @@ bool Measurement_ReadStore(void)
         rec.temperature = (int16_t)(temp_c * 100.0f + (temp_c >= 0.0f ? 0.5f : -0.5f));
         rec.humidity    = (uint16_t)(humi_pct * 100.0f + 0.5f);
         rec.co2_ppm     = co2;
+        s_last_ok = true;
     }
     else
     {
@@ -665,6 +710,7 @@ bool Measurement_ReadStore(void)
         rec.temperature = 0;
         rec.humidity    = 0;          // 0xFFFF(空き)以外 → 件数にカウントされる
         rec.co2_ppm     = CO2_INVALID; // 欠測マーカー
+        s_last_ok = false;
     }
 
     if (!writeRecord(rec_latest, &rec)) return false;
@@ -727,6 +773,7 @@ bool Measurement_AvgStore(void)
         rec.humidity    = s_last_hum;
         rec.co2_ppm     = s_has_co2 ? (uint16_t)((s_co2_sum + s_co2_cnt / 2) / s_co2_cnt) // 四捨五入平均
                                     : motionField(); // CO2なし版: 加速度計があれば動いていた割合
+        s_last_ok = true;
     }
     else
     {
@@ -735,9 +782,24 @@ bool Measurement_AvgStore(void)
         rec.humidity    = 0;
         rec.co2_ppm     = CO2_INVALID;
         Measurement_MotionReset();
+        s_last_ok = false;
     }
 
     if (!writeRecord(rec_latest, &rec)) return false;
     rec_latest++;
     return true;
+}
+
+bool Measurement_StoreMissing(void)
+{
+    if (rec_latest >= MAX_RECORD_COUNT) return false; // 満杯停止
+    SensorData_t rec = { .temperature = 0, .humidity = 0, .co2_ppm = CO2_INVALID };
+    if (!writeRecord(rec_latest, &rec)) return false;
+    rec_latest++;
+    return true;
+}
+
+bool Measurement_LastOk(void)
+{
+    return s_last_ok;
 }

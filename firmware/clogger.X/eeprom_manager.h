@@ -62,6 +62,14 @@ void EM_saveSettings(void);
 // 校正値を保存する
 void EM_saveCalibration(void);
 
+// ソフトウェアリセットの直前に、時計と「記録を続けるか」を退避する。
+// RAM はリセットのたびに (ブートローダと XC8 の起動処理が) 0 で消すので、EEPROM に置く。
+// 書くのはリセットの直前と起動の直後だけ (USB の抜き挿し1回で数バイト) なので、書き換え回数は問題にならない。
+void EM_saveKeep(uint32_t epoch, uint8_t resume);
+
+// 起動時に退避を読み戻し、すぐ無効にする (古い退避を後で読み直さないため)。有効な退避があれば true
+bool EM_takeKeep(uint32_t *epoch, uint8_t *resume);
+
 #ifdef __cplusplus
 }
 #endif
