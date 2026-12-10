@@ -423,17 +423,18 @@ static void ph_get_diag(int32_t id, const char *json,
                         const jsmntok_t *t, int ntok, int params)
 {
     (void)json; (void)t; (void)ntok; (void)params;
-    //   chk      : 抜けの確認 (detach して UDTC を読む) をした回数
+    //   chk      : 抜けの確認をした回数。det はそのうち detach して UDTC を読んだ回数 (FW 3.7.1〜)
+    //   udtc_mV  : USB 接続の検出ピンの電圧 [mV] (FW 3.7.1〜。接続中は約 3300)
     //   bus_rst / sus / res : USB のバスリセット / Suspend / Resume の回数
     //   cls      : ホストからのクラス要求 (ポートを開く・閉じるときに来る) の回数
     const Diag_t *d = Diag_Get();
     char b[192];
     snprintf(b, sizeof(b),
         "{\"id\":%ld,\"ok\":true,\"rst\":%u,\"usb_err\":%d,\"usb_errs\":%u,\"wdt\":%u,"
-        "\"chk\":%u,\"bus_rst\":%u,\"sus\":%u,\"res\":%u,\"cls\":%u}\n",
+        "\"chk\":%u,\"bus_rst\":%u,\"sus\":%u,\"res\":%u,\"cls\":%u,\"det\":%u,\"udtc_mV\":%u}\n",
         (long)id, (unsigned)d->rstfr, (int)d->usb_err, (unsigned)d->usb_errs, (unsigned)d->wdt_resets,
         (unsigned)d->checks, (unsigned)d->bus_resets, (unsigned)d->suspends, (unsigned)d->resumes,
-        (unsigned)d->class_reqs);
+        (unsigned)d->class_reqs, (unsigned)d->detaches, (unsigned)getUdtcVoltage_mV());
     send_line(b);
 }
 
@@ -871,6 +872,11 @@ void JP_ProcessLine(const char *line)
 // ============================================================
 // ラインバッファ
 // ============================================================
+void JP_Reset(void)
+{
+    s_pos = 0;
+}
+
 void JP_AppendChar(char c)
 {
     if (c == '\r' || c == '\n')

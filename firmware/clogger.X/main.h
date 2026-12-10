@@ -19,6 +19,15 @@ extern "C" {
 
 uint16_t getBatteryVoltage_mV(void);
 
+// USB 接続の検出ピン (UDTC) の電圧 [mV]。本当に接続されていれば約 3.3V (ADC の上限)、
+// D+ のプルアップの回り込みなら約 1.6V。get_diag でも返す。
+uint16_t getUdtcVoltage_mV(void);
+
+// ms ミリ秒待つ。USB 通信中は、待つ間も USB のポーリングを続ける
+// (止めると、その間に来たバスリセットの処理が遅れてホストから切断に見える)。
+// 記録中・待機中 (USB を止めている) はただ待つ。センサの計測待ちなど 10ms 以上の待ちに使う。
+void Wait_ms(uint16_t ms);
+
 bool isLowBattery(void);
 
 // 機体固有ID (AVRシリコンシリアル由来, 読み取り専用)
@@ -68,7 +77,8 @@ typedef struct {
     int8_t   usb_err;     // USB スタックが最後に止まったときのエラーコード (RETURN_CODE_t。無ければ 0)
     uint8_t  usb_errs;    // USB スタックが止まって作り直した回数
     uint8_t  wdt_resets;  // 今回の起動がウォッチドッグのリセットなら 1
-    uint8_t  checks;      // 抜けの確認 (detach して UDTC を読む) をした回数
+    uint8_t  checks;      // 抜けの確認をした回数 (このうち detach したのは detaches 回)
+    uint8_t  detaches;    // 抜けの確認で detach して UDTC を読んだ回数
     uint16_t bus_resets;  // USB のバスリセットの回数
     uint16_t suspends;    // USB の Suspend の回数
     uint16_t resumes;     // USB の Resume の回数

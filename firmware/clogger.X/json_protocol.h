@@ -29,6 +29,10 @@ void JP_AppendChar(char c);
 /// 通常は JP_AppendChar 経由で呼ばれるが、テスト用に直接呼んでもよい。
 void JP_ProcessLine(const char *line);
 
+/// 受けかけの行を捨てる。USB を作り直したときに呼ぶ
+/// (途中の文字が残っていると、次のコマンドの先頭が '{' でなくなり、黙って無視されてしまう)。
+void JP_Reset(void);
+
 #ifdef __cplusplus
 }
 #endif

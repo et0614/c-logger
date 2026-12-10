@@ -99,6 +99,9 @@ void USB_Comm_Initialize(void)
     USB_CDCVirtualSerialPortInitialize();
     USB_ClassRequestCallbackRegister(lineCodingRequestHandler); // CDCの要求処理を上書き登録
     USB_SOFCallbackRegister(sofHandler);
+    // 作り直す前に受けていて、まだ読んでいない文字を捨てる (受信バッファは生成コードの中にあり、初期化では消えない)
+    uint8_t ch;
+    while (USB_CDCRead(&ch) == CDC_SUCCESS) { }
     s_sof_seen = false;
     s_tx_stalled = false;
 }

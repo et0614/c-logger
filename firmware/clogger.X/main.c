@@ -29,6 +29,7 @@
 #include "adc0_extension.h" //AD変換拡張 (ADC基準電圧設定)
 #include "eeprom_manager.h" //EEPROM
 #include "usb_comm.h"       //USB-CDC通信 (PCコマンド)
+#include "json_protocol.h"  //JP_Reset
 #include "mcc_generated_files/usb/usb_device.h" // USBDevice_Initialize
 #include "mcc_generated_files/usb/usb_common/usb_core_events.h" // USB_SuspendCallbackRegister
 #include "measurement.h"    //温湿度・CO2計測
@@ -120,6 +121,15 @@ static void enterStandby(void);
 
 // USB が抜かれたかもしれない (USB の Suspend か UDTC の立ち下がり)。メインループで確かめる
 static volatile bool s_usb_check = false;
+// 抜けの確認で、UDTC の電圧によらず USB を作り直す (スタックの停止、未エニュメレーションのまま10秒)
+static bool s_usb_recreate = false;
+// ホストが Suspend にした (PC のスリープなど)。SOF が戻るまで立てておく。
+// この間は SOF が来ないのが正常なので、UDTC の電圧が接続を示していれば USB を作り直さない。
+static bool s_usb_suspended = false;
+// UDTC の電圧がこれ以上なら、USB は接続されている [mV]。
+// 接続中は VBUS 5V の分圧で約 3.4V (ADC の上限 3.3V に張り付く)、抜いた後の D+ のプルアップの
+// 回り込みは約 1.6V (基板3.1 の実測) なので、その中間にする。
+#define UDTC_PLUGGED_MV  2500u
 static void usbSuspendHandler(void);
 static void checkUsbUnplugged(void);
 static void usbStart(void);
@@ -139,7 +149,7 @@ static void watchdogSet(uint8_t period)
 
 // 不具合の調査用の記録 (get_diag で返す)。起動ごとに 0 から数える
 // (RAM はリセットのたびに消されるので、リセットをまたいでは残らない)。
-#define DIAG_MAGIC  0xC10Eu  // Diag_t の並びを変えたら変える
+#define DIAG_MAGIC  0xC10Fu  // Diag_t の並びを変えたら変える
 static Diag_t s_diag;
 
 Diag_t *Diag_Get(void) { return &s_diag; }
@@ -152,6 +162,23 @@ static void usbResumeHandler(void) { s_diag.resumes++; }
 static void flashBusyHook(void)
 {
     if (s_usb_running && !isLogging) USB_Comm_Pump();
+}
+
+// ms ミリ秒待つ。USB通信モードでは、待つ間も USB のポーリングを続ける。
+// MCC の USB スタックはバスリセットを受けるといったん detach して attach し直す (USB_Reset)。
+// ホストがリセット信号を出している間に処理すれば気づかれないが、処理が遅れると切断に見える。
+// センサの計測待ち (CO2あり版で 500ms、加速度計の初期化で 200ms) がこれに当たる。
+void Wait_ms(uint16_t ms)
+{
+    if (s_usb_running && !isLogging)
+    {
+        while (ms--)
+        {
+            USB_Comm_Pump();
+            DELAY_milliseconds(1);
+        }
+    }
+    else DELAY_milliseconds(ms);
 }
 
 static void diagBoot(void)
@@ -308,19 +335,27 @@ int main(void)
                 {
                     s_diag.usb_err = fault;
                     if (s_diag.usb_errs < 255) s_diag.usb_errs++;
+                    s_usb_recreate = true;
                     s_usb_check = true;
                 }
 
                 // USB が抜かれたら待機に戻る。抜いても D+ のプルアップが VBUS に回り込んで UDTC が
                 // High のままになることがあるので、UDTC の立ち下がりだけでは分からない。
                 // 抜けた疑いがあるとき (エニュメレーション後の Suspend / UDTC の立ち下がり /
-                // SOF が10秒来ない) に、起動時と同じ方法で確かめる。
+                // SOF が10秒来ない) に確かめる (checkUsbUnplugged)。
                 static uint8_t no_sof_sec = 0;
                 if (process_usb_sec)
                 {
                     process_usb_sec = false;
-                    if (USB_Comm_SofSeen()) no_sof_sec = 0;
-                    else if (++no_sof_sec >= USB_NO_SOF_CHECK_SEC) { no_sof_sec = 0; s_usb_check = true; }
+                    if (USB_Comm_SofSeen()) { no_sof_sec = 0; s_usb_suspended = false; }
+                    else if (++no_sof_sec >= USB_NO_SOF_CHECK_SEC)
+                    {
+                        no_sof_sec = 0;
+                        // ホストが Suspend にしたのでなければ (未エニュメレーションのまま、または
+                        // スタックが黙って止まった)、今までどおり USB を作り直す
+                        if (!s_usb_suspended) s_usb_recreate = true;
+                        s_usb_check = true;
+                    }
                 }
                 if (s_usb_check)
                 {
@@ -381,15 +416,37 @@ void udtcHandler(void)
 static void usbSuspendHandler(void)
 {
     s_diag.suspends++;
-    if (USB0.ADDR != 0) s_usb_check = true;
+    if (USB0.ADDR != 0)
+    {
+        s_usb_suspended = true;
+        (void)USB_Comm_SofSeen(); // Suspend の前に受けた SOF は数えない (毎秒の処理で s_usb_suspended を下ろさないように)
+        s_usb_check = true;
+    }
 }
 
-// USB がまだ接続されているかを確かめる。detach して VBUS への回り込みが抜けるのを待ってから UDTC を読む。
-// 抜けていればリセットして起動し直す (電池のみの起動になり、待機の POWER-DOWN に入る)。
-// つながっていれば (PC のスリープなど) attach し直す。
+// USB がまだ接続されているかを確かめる。
+// まず UDTC の電圧を ADC で読む。デジタル入力では、抜いた後の D+ のプルアップの回り込み (約 1.6V) を
+// 接続 (約 3.3V) と見分けられないが、電圧なら見分けられる。接続されていれば何もしない
+// (PC のスリープなど。detach しないので、ホストから見て機器が入れ替わらない)。
+// 電圧が低いとき・USB を作り直すとき (s_usb_recreate) は、起動時と同じ方法で確かめる:
+// detach して VBUS への回り込みが抜けるのを待ってから UDTC を読む。
+// 抜けていればリセットして起動し直す (電池のみの起動になり、待機の POWER-DOWN に入るか、続きから記録する)。
+// つながっていれば attach し直す。
 static void checkUsbUnplugged(void)
 {
     if (s_diag.checks < 255) s_diag.checks++;
+    bool recreate = s_usb_recreate;
+    s_usb_recreate = false;
+    if (!recreate)
+    {
+        // 抜いた直後は VBUS のコンデンサ (1uF、時定数 約40ms) がまだ放電していないので、待ってから読む。
+        // USB は attach したままなので、待つ間もポーリングを続ける。
+        Wait_ms(200);
+        if (getUdtcVoltage_mV() >= UDTC_PLUGGED_MV) return;
+    }
+
+    if (s_diag.detaches < 255) s_diag.detaches++;
+    s_usb_suspended = false;
     s_usb_running = false;
     USB_Comm_Disable();
     DELAY_milliseconds(200);
@@ -403,6 +460,7 @@ static void usbStart(void)
 {
     USBDevice_Initialize();
     USB_Comm_Initialize();
+    JP_Reset(); // 作り直す前に受けかけていたコマンドを捨てる
     USB_SuspendCallbackRegister(usbSuspendHandler);
     USB_ResetCallbackRegister(usbResetHandler);
     USB_ResumeCallbackRegister(usbResumeHandler);
@@ -727,11 +785,11 @@ int8_t Clock_GetCalib(void) { return s_clock_calib; }
 
 // 電池電圧計測 (PF5 = ADC0 AIN21 に VBAT が直接接続されている前提)
 // 基準電圧は VDD (3.3V regulated)、8 sample 積算で精度確保。戻り値: VBAT [mV]
-uint16_t getBatteryVoltage_mV(void)
+static uint16_t adcRead_mV(adc_channel_t channel)
 {
     ADC0_SetReferenceVoltage(ADC_VREF_VDD);
     ADC0_SampleRepeatCountSet(ADC_8_SAMPLES_ACCUMULATED);
-    ADC0_ChannelSelect(VBAT);
+    ADC0_ChannelSelect(channel);
     // 完了は結果のフラグ (RESRDY) で待つ。変換中フラグ (ADCBUSY) は変換を始めた直後にはまだ立っていない
     // ことがあり、それで待つと前回の結果を読んでしまう。
     ADC0.INTFLAGS = ADC_RESRDY_bm;            // 前回の結果のフラグを消す
@@ -740,9 +798,23 @@ uint16_t getBatteryVoltage_mV(void)
     adc_accumulate_t acc_val = ADC0_AccumulatedResultGet();
 
     // 10bit ADC * 8 回積算 → 0..8192 のレンジ。基準 3.3V (= 3300mV)
-    uint32_t battery_mv = (uint32_t)acc_val * 3300 / 8192;
-    if (battery_mv > 0xFFFF) battery_mv = 0xFFFF;
-    return (uint16_t)battery_mv;
+    uint32_t mv = (uint32_t)acc_val * 3300 / 8192;
+    if (mv > 0xFFFF) mv = 0xFFFF;
+    return (uint16_t)mv;
+}
+
+uint16_t getBatteryVoltage_mV(void)
+{
+    return adcRead_mV(VBAT);
+}
+
+// USB 接続の検出ピン (UDTC = PD2 = AIN2) の電圧 [mV]。
+// PD2 はデジタル入力 (両エッジの割り込みで待機・記録から起きる) のまま、ADC でも読む。MCC の設定は変えない。
+// 分圧抵抗 (22k / 47k) で信号源のインピーダンスが高いので、チャンネルを切り替えた直後の1回は捨てる。
+uint16_t getUdtcVoltage_mV(void)
+{
+    (void)adcRead_mV(IO_PD2);
+    return adcRead_mV(IO_PD2);
 }
 
 // 電池残量が小さくなったか否か。

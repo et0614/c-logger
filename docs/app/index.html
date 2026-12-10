@@ -436,6 +436,12 @@ class CLogger {
     this.pump = this._pump();
     await sleep(200);
     this.buf = new Uint8Array(0);                 // 接続前に溜まっていた分を捨てる
+    // 本体が受けかけの行を持っていたら改行で流し、応答が返るまで ping を試す (最大3回)。
+    // 最初の1回が届かなくても、接続をやり直さずに済む
+    await this.writer.write(new TextEncoder().encode("\n"));
+    for (let i = 0; i < 3 && !this.closed; i++) {
+      try { await this.request("ping", undefined, 1000); break; } catch (e) {}
+    }
   }
 
   async _pump() {

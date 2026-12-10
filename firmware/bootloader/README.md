@@ -67,7 +67,10 @@ python build_production_hex.py
 1. 電池を外し、USB ケーブルも抜く。
 2. ボタンをペン先などで押したまま、USB ケーブルをつなぐ。
 3. LED がブートローダの点滅になったら、ボタンを離す。
-4. PCツール (GUI 版の Firmware タブ) で書き込む。コマンドなら:
+4. PCツール (GUI 版の Firmware タブ) で書き込む。または `software/update_firmware.bat` をダブルクリックする
+   （開発用のビルド `clogger.X.production.hex` → 配布用 `firmware/release/clogger.hex` の順に探す。別の hex は bat に重ねて置く。
+   中で `clogger.py update` を呼び、ブートローダの領域に触れる hex を断って `-D` を付ける。`software/` に `avrdude.exe` と `avrdude.conf` が要る）。
+   コマンドなら:
 
    ```sh
    avrdude -Pusb:04d8:0b12 -cjtag3updi -pavr64du32 -D -Uflash:w:clogger.X.production.hex:i

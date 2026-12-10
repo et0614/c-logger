@@ -179,6 +179,18 @@ class CLogger:
         except Exception:
             pass
         self._id = 0
+        # 本体が受けかけの行を持っていたら改行で流し、応答が返るまで ping を試す (最大3回)。
+        # 最初の1回が届かなくても、接続をやり直さずに済む。
+        try:
+            self.ser.write(b"\n")
+            for _ in range(3):
+                try:
+                    self.request("ping", wait_s=1.0)
+                    break
+                except RuntimeError:
+                    pass
+        except serial.SerialException:
+            pass   # 以降のコマンドで同じ例外になるので、そこで扱う
 
     def close(self):
         try:
@@ -557,6 +569,8 @@ def cmd_info(dev, args):
         if "chk" in d:   # FW 3.4.0 以降
             print(f"      抜けの確認 {d['chk']}回  バスリセット {d['bus_rst']}回  Suspend {d['sus']}回"
                   f"  Resume {d['res']}回  クラス要求 {d['cls']}回")
+        if "udtc_mV" in d:   # FW 3.7.1 以降
+            print(f"      うち切り離して確認 {d['det']}回  USB検出ピンの電圧 {d['udtc_mV']/1000:.2f} V")
 
 
 def cmd_start(dev, args):

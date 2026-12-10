@@ -3,6 +3,7 @@
 #include "stcc4.h"
 #include "i2c_master.h"
 #include "crc.h"
+#include "main.h" // Wait_ms (USB 通信中は待つ間も USB のポーリングを続ける)
 
 //アドレス
 #define ADDRESS 0x64 //(ADDR==GNDの設定)
@@ -87,7 +88,7 @@ bool STCC4_performForcedRecalibration(uint16_t co2Level, int16_t* correction){
 	if(!sendCommandWithArguments(CMD_PERFORM_RECALIBRATION, arguments, 1))
 		return false; //I2C通信の失敗
 	
-	DELAY_milliseconds(90); // コマンド実行時間（90ms）待機
+	Wait_ms(90); // コマンド実行時間（90ms）待機
 
 	// 応答を読み取る
 	uint8_t buffer[3];
@@ -114,7 +115,7 @@ bool STCC4_performFactoryReset(){
 	if (!sendCommand(CMD_FACT_RESET))
 		return false; // 通信失敗
 
-	DELAY_milliseconds(90); //実行に90ms必要
+	Wait_ms(90); //実行に90ms必要
 	
 	uint8_t buffer[3]; // データ(2B) + CRC(1B)
 	if (!I2C_Read(ADDRESS, buffer, 3)) return false; // I2C受信失敗

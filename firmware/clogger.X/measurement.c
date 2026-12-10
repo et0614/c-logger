@@ -3,6 +3,7 @@
 #include "w25q64.h"
 #include "i2c_master.h"
 #include "crc.h"
+#include "main.h"    // Wait_ms
 #include "mcc_generated_files/timer/delay.h"
 #include <avr/wdt.h> // wdt_reset
 #include <math.h>    // logf (揺れの強さの対数)
@@ -198,7 +199,7 @@ static void accelInit(void)
            && sc7aWrite(SC7A_AOI1_CFG, SC7A_CFG_OR_HIGH)
            && sc7aWrite(SC7A_CTRL_REG1, SC7A_REG1_RUN);
     if (!ok) { s_accel_addr = 0; return; }
-    DELAY_milliseconds(200); // 高域通過フィルタが落ち着くのを待ち、起動直後の検出を読み捨てる
+    Wait_ms(200); // 高域通過フィルタが落ち着くのを待ち、起動直後の検出を読み捨てる (USB 通信中はポーリングを続ける)
     uint8_t b[2];
     (void)sc7aRead(SC7A_AOI1_CFG, b, sizeof(b));
     accelDrainFifo(); // 起動直後のサンプルも捨てる
@@ -503,8 +504,9 @@ bool Measurement_Sample(SensorData_t *out)
 
     // single-shot 計測をトリガ → 完了待ち → 結果読み出し
     if (!sensorTrigger()) return false;
-    if (s_has_co2) DELAY_milliseconds(STCC4_SINGLE_SHOT_MS);
-    else           DELAY_milliseconds(SHT4X_MEASURE_MS);
+    // USB 通信中 (measure・selftest) は、待つ間も USB のポーリングを続ける
+    if (s_has_co2) Wait_ms(STCC4_SINGLE_SHOT_MS);
+    else           Wait_ms(SHT4X_MEASURE_MS);
     if (!sensorRead(&co2, &temp_c, &humi_pct)) return false;
     if (s_has_co2 && s_co2_shots < 255) s_co2_shots++;
 
