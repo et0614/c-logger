@@ -291,8 +291,8 @@ const TEXT = {
     clock_result: "ずれ　　　: {p} ppm（±{e}、{n} 点、{m} 分）\n1日あたり : {d} 秒\n推奨の補正値: {s} ppm（現在 {c}）",
     clock_short: "測定が短すぎます。", clock_stuck: "本体の時計が進みません。",
     clock_saved: "時計の補正値を {p} ppm にしました。", clock_failed: "時計の操作に失敗しました。{e}",
-    diag_run: "自己診断を実行", diag_note: "メモリ・センサ・計測を確かめます。1秒ほどで終わります。",
-    diag_result: "メモリ　: {fl}（JEDEC {j}、読み書き {rw}）\nセンサ　: {se}（{kind}）\n計測　　: {me}{val}\n総合　　: {all}",
+    diag_run: "自己診断を実行", diag_note: "メモリ・センサ・計測・加速度計を確かめます。1秒ほどで終わります。",
+    diag_result: "メモリ　: {fl}（JEDEC {j}、読み書き {rw}）\nセンサ　: {se}（{kind}）\n計測　　: {me}{val}\n動き　　: {mo}\n総合　　: {all}", diag_noacc: "検出されず",
     diag_detail: "\n\n通信の記録: USB の作り直し {a} 回（最後のエラー {b}）、ウォッチドッグ {c} 回",
     diag_failed: "自己診断を実行できませんでした。{e}",
     e_need_30_measurements: "直前の計測が足りません。もう一度お試しください。",
@@ -365,8 +365,8 @@ const TEXT = {
     clock_result: "Drift      : {p} ppm (±{e}, {n} points, {m} min)\nPer day    : {d} s\nSuggested  : {s} ppm (now {c})",
     clock_short: "The measurement was too short.", clock_stuck: "The logger's clock does not advance.",
     clock_saved: "Clock correction set to {p} ppm.", clock_failed: "Clock operation failed. {e}",
-    diag_run: "Run self-test", diag_note: "Checks the memory, the sensor and a measurement. Takes about a second.",
-    diag_result: "Memory  : {fl} (JEDEC {j}, read/write {rw})\nSensor  : {se} ({kind})\nMeasure : {me}{val}\nOverall : {all}",
+    diag_run: "Run self-test", diag_note: "Checks the memory, the sensor, a measurement and the accelerometer. Takes about a second.",
+    diag_result: "Memory  : {fl} (JEDEC {j}, read/write {rw})\nSensor  : {se} ({kind})\nMeasure : {me}{val}\nMotion  : {mo}\nOverall : {all}", diag_noacc: "not found",
     diag_detail: "\n\nLink log: USB restarts {a} (last error {b}), watchdog resets {c}",
     diag_failed: "Could not run the self-test. {e}",
     e_need_30_measurements: "Not enough measurements beforehand. Please try again.",
@@ -1248,7 +1248,9 @@ async function runSelftest() {
     }
     let text = t("diag_result", {
       fl: ok(fl.ok && fl.rw), j: fl.jedec, rw: ok(fl.rw), se: ok(r.sensor_i2c),
-      kind: r.co2 ? t("sensor_co2") : r.accel ? t("sensor_th_acc") : t("sensor_th"), me: ok(se.ok), val, all: ok(r.ok),
+      kind: r.co2 ? t("sensor_co2") : r.accel ? t("sensor_th_acc") : t("sensor_th"), me: ok(se.ok), val,
+      // 加速度計は総合の判定に入れない (基板3.1 には無い)。載っているかを独立した行で出す
+      mo: r.accel === undefined ? "-" : r.accel ? "OK" : t("diag_noacc"), all: ok(r.ok),
     });
     try {
       const d = await dev.request("get_diag");

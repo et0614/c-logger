@@ -637,6 +637,8 @@ def cmd_selftest(dev, args):
     print(f"版           : {'CO2あり' if r.get('co2') else 'CO2なし (温湿度のみ)'}")
     print(f"センサ       : {ok(r.get('sensor_i2c'))}")
     print(f"測定         : {ok(se['ok'])}  ({fmt_measure(se) if se['ok'] else '-'})")
+    if "accel" in r:  # 加速度計は総合の判定に入れない (基板3.1 には無い)
+        print(f"動き         : {'OK' if r['accel'] else '検出されず'}")
     print(f"総合         : {ok(r['ok'])}")
 
 
