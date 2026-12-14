@@ -22,7 +22,7 @@
 
 C-Logger はオープンソースハードウェアです。回路図・基板データ・部品表・ファームウェアをすべて公開していて、誰でも自由に作れます。作ることを妨げるつもりはなく、むしろ自分で作ってもらうのが基本だと考えています。
 
-- 基板: `hardware/` の版ごとのフォルダ（`fab/` に JLCPCB 入稿用のガーバー・BOM・CPL）。JLCPCB に基板の製造と部品の実装を頼めば、手作業はほとんど要りません。版の違いは [hardware/README.md](hardware/README.md)
+- 基板: `hardware/v3.3/`（`fab/` に JLCPCB 入稿用のガーバー・BOM・CPL）。JLCPCB に基板の製造と部品の実装を頼めば、手作業はほとんど要りません。発注時の指定と版の履歴は [hardware/README.md](hardware/README.md)
 - ファームウェアと PC ツール: [Releases](https://github.com/et0614/c-logger/releases)。書き込み方は「[ファームウェアの更新](#ファームウェアの更新)」と `firmware/bootloader/README.md`
 - ケース: `hardware/enclosure/`
 
@@ -57,11 +57,12 @@ docs/
   _config.yml           GitHub Pages (Jekyll) の設定
   images/               基板の外観 (3d_top/3d_bottom) とレイアウト (pcb_top/pcb_bottom)
 hardware/
-  README.md             版の一覧（3.2 = 温湿度＋加速度、3.1 = CO2あり版）
-  BOM.xlsx              設計用部品表（JLCPCB 部品番号・CO2あり/なしの別）
+  README.md             現行版（3.3.1）の説明、発注時の指定、版の履歴
+  BOM.md                設計用部品表（3.3.1。部品の役割と選んだ理由）
+  v3.3/                 現行版の Fusion 設計データ・回路図 (pcb/) と JLCPCB 入稿データ (fab/)
   datasheet/            主要部品のデータシート（ファイル名=参照記号）
   lib/                  自作の部品ライブラリ（SC7A20H）
-  v3.2/, v3.1/          版ごとの Fusion 設計データ・回路図 (pcb/) と JLCPCB 入稿データ (fab/)
+  archive/v3.1/         過去の版（CO2あり版）。参考のために残している
   enclosure/            ケース（上蓋）: case.3dm (Rhino)、case.stp (発注用)
 firmware/clogger.X/     MPLAB X プロジェクト（AVR64DU32, MCC Melody: clogger.mc3）
 firmware/bootloader/    USB ブートローダ（euboot）。USB でのファームウェア更新と、量産用の1ファイル化 (build_production_hex.py)
@@ -71,8 +72,8 @@ software/               PCツール: clogger_gui.py (GUI)、clogger.py (コマ�
 
 ## バージョン
 
-- 基板: 3.2（温湿度＋加速度。シルク表記「Version 3.2」）と 3.1（CO2あり版）。版ごとの違いは `hardware/README.md`、履歴は `hardware/v3.1/fab/README.md` と `hardware/v3.2/fab/README.md`
-- ファームウェア: 3.6.0（基板 3.1・3.2 共通。`hello` 応答の `fw`。`firmware/clogger.X/version.h`）
+- 基板: 3.3.1（温湿度＋加速度。シルク表記「Version 3.3.1」）。最初に販売する版。版の履歴は `hardware/README.md`（3.2 のデータは Git のタグ `board-v3.2`、3.1 は `hardware/archive/v3.1/`）
+- ファームウェア: 3.7.1（基板 3.1〜3.3 共通。`hello` 応答の `fw`。`firmware/clogger.X/version.h`）
 
 ## 配布 (GitHub Releases)
 

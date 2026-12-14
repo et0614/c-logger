@@ -2,7 +2,7 @@
 
 基板バージョン: **3.1**（シルク表記「Version 3.1」）
 
-3.2（温湿度＋加速度、CO2 なし）を作ったので、3.1 は **CO2あり版を作るための基板**として残している。版ごとの違いは `hardware/README.md`。
+**過去の版**。現行は 3.3.1（`hardware/v3.3/`）。3.1 は CO2 センサ（STCC4）を載せられる唯一の版なので、参考のために残している。版の履歴は `hardware/README.md`。このフォルダの説明は 3.1 を作ったときのまま（パスは移動前の `hardware/v3.1/` のところがある）。
 
 | ファイル | 内容 |
 |---|---|
@@ -11,8 +11,9 @@
 | `JLCPCB_BOM_noCO2.xlsx` / `JLCPCB_CPL_noCO2.xlsx` | CO2なし版（温湿度のみ）の入稿用BOM・部品配置データ（U7 なし、R7・R8 に 0Ω） |
 
 - BOM の列: Comment / Designator / Footprint / JLCPCB Part #。CPL の列: Designator / Mid X / Mid Y / Layer / Rotation
-- BOM・CPL は Fusion の部品配置出力（CAM の Assembly: `PnP_C-Logger_front.txt` / `back.txt`）と `hardware/BOM.xlsx`（部品番号）から作成。UPDIテストパッドは実装部品ではないため除外。参照記号とパッケージは配置出力と全数一致を確認済み
-- 設計データ: `hardware/v3.1/pcb/clogger.f3z`、回路図: `hardware/v3.1/pcb/clogger_schematic.pdf`、外観: `docs/images/`、ケース（蓋）: `hardware/enclosure/case.stp`
+- BOM・CPL は Fusion の部品配置出力（CAM の Assembly: `PnP_C-Logger_front.txt` / `back.txt`）と、当時の設計用部品表（`hardware/BOM.xlsx`、3.3.1 の整理で `hardware/BOM.md` に置き換えて削除）から作成。UPDIテストパッドは実装部品ではないため除外。参照記号とパッケージは配置出力と全数一致を確認済み
+- 設計データ: `hardware/archive/v3.1/pcb/clogger.f3z`、回路図: `hardware/archive/v3.1/pcb/clogger_schematic.pdf`、外観: `docs/images/`、ケース（蓋）: `hardware/enclosure/case.stp`
+- 3.1 だけで使った部品のデータシート: `hardware/archive/v3.1/datasheet/`（U6 = TPS61021A、U7 = STCC4、L1 = 0.47uH）。ほかの部品は `hardware/datasheet/`
 
 ## CO2あり版・なし版
 同じ基板で、実装する部品だけを変える。

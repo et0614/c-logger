@@ -16,7 +16,7 @@
 | `clogger_v3.3_gerber.zip` | ガーバー一式（Fusion Electronics 出力、2層、26 × 26 mm、ドリル `.XLN` とガーバージョブを含む）。裏面のペースト層（`.GBP`）は空 |
 
 - 設計データ: `hardware/v3.3/pcb/clogger_v3.3.f3z`、回路図: `hardware/v3.3/pcb/clogger_v3.3_schematic.pdf`、外観: `hardware/v3.3/pcb/clogger_v3.3_top.png` / `_bottom.png`
-- U6 のデータシート: `hardware/datasheet/U6_v3.3.pdf`（TPS63900、SLVSET3D）
+- U6 のデータシート: `hardware/datasheet/U6.pdf`（TPS63900、SLVSET3D）。部品ごとの役割と選んだ理由は `hardware/BOM.md`
 
 ## 目的
 
@@ -78,10 +78,7 @@ CFG2 を抵抗で GND に落とすと、入力電流の平均に上限をかけ�
 
 ## 発注時の指定
 
-3.2 と同じ（`hardware/v3.1/fab/README.md` の「発注時の指定」）: 表面処理 ENIG、板厚 1.2 mm、J1 の長穴は PTH、U1 は Global Sourcing、BT1 は裏面のスルーホール部品。JLC のプレビューで **U8 と U6 の向きと1番ピンの位置**を確かめる。
-
-- 電池のマイナス接点（BT1 の Ø14 パッド）と UPDI のパッドは、3.2 と同じくステンシルをオフにしている。
-- J1（USB-C）の位置は、3.2 と同じく部品の原点 **13.0, 2.9 mm** に直している（Fusion の出力は 4.20 mm）。
+`hardware/README.md` の「発注時の指定」にまとめた（表面処理 ENIG、板厚 1.2 mm、最小ビア 0.2mm、J1 の長穴は PTH、U1 は Global Sourcing、BT1 は裏面のスルーホール部品、部品の向きの確認、J1 の位置、ステンシル）。
 
 ## 試作で確かめること
 
