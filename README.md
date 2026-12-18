@@ -52,7 +52,7 @@ C-Logger はオープンソースハードウェアです。回路図・基板�
 ```
 docs/
   index.html            製品の紹介ページ（GitHub Pages のトップ）
-  app/index.html        ブラウザ版の操作ページ（Web Serial）
+  app/index.html        ブラウザ版の操作ページ（Web Serial / Android は WebUSB）
   manual.md             取扱説明書（GitHub Pages では manual.html になる）
   _config.yml           GitHub Pages (Jekyll) の設定
   images/               基板の外観 (3d_top/3d_bottom) とレイアウト (pcb_top/pcb_bottom)
@@ -85,7 +85,8 @@ GitHub Actions が `CLogger_vX.Y.Z.zip`（CLogger.exe（avrdude 同梱）、フ�
 
 `docs/app/index.html` は、ブラウザから USB の仮想 COM ポートを直接開いて操作するページ（Web Serial）。インストール不要で、PCツールの GUI 版と同じことができる（機器情報、記録の開始と続きからの記録、CSV の保存とデータの消去、ライブ表示、補正係数、CO2 の校正、時計の補正、自己診断）。表示は日本語と英語を切り替えられる。通信方式と CSV の形式は `software/clogger.py` と同じ。HTML 1枚で、外部のライブラリは使っていない。
 
-- 動くブラウザ: パソコンの Chrome・Edge。Firefox・Safari・iPhone/iPad では動かない。
+- 動くブラウザ: パソコンの Chrome・Edge と、Android の Chrome。Firefox・Safari・iPhone/iPad では動かない（iOS のブラウザには Web Serial も WebUSB も無い）。
+- Android の Chrome は Web Serial で USB のシリアル機器を一覧に出せない（OS 側の対応が Android 17 から）。そこで Android のときだけ WebUSB で CDC のデータ用インターフェース（class 10）と bulk の端点を直接つかみ、SerialPort と同じ形（`UsbSerialPort`）にして使う。ファームウェアはそのまま。PC は Windows の標準ドライバが先につかむので WebUSB は使えず、Web Serial のまま。Xperia で接続を確認した（2026-12-18）。`continue/` も同じ
 - https か localhost でしか動かない。公開は GitHub Pages（リポジトリの Settings → Pages で、Branch を `main`、フォルダを `/docs` にする）。`docs/` がそのままサイトになる:
   - `https://et0614.github.io/c-logger/` 製品の紹介（`index.html`）
   - `https://et0614.github.io/c-logger/app/` 操作ページ。ケースや説明書の QR コードはここに向ける

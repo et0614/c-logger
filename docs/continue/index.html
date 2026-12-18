@@ -102,7 +102,7 @@ const TEXT = {
   ja: {
     title: "記録を続ける",
     lead: "記録が止まっていたとき（本体のボタンを押して LED が速く点滅したとき）や、電池を交換した後に、このページで記録を続けます。これまでのデータは消えません。",
-    unsupported: "このブラウザでは使えません。パソコンの Chrome または Edge で開いてください（スマートフォンでは使えません）。",
+    unsupported: "このブラウザでは使えません。パソコンの Chrome または Edge か、Android の Chrome で開いてください（iPhone では使えません）。",
     step1: "本体を USB ケーブルでパソコンにつなぎます。",
     step2: "下の「接続」を押し、一覧から C-Logger を選んで「接続」を押します。",
     step3: "「記録を続ける」を押します。",
@@ -130,7 +130,7 @@ const TEXT = {
   en: {
     title: "Continue logging",
     lead: "Use this page when logging has stopped (pressing the button makes the LED blink quickly) or after replacing the battery. The stored data is kept.",
-    unsupported: "This browser is not supported. Please open this page in Chrome or Edge on a computer (phones are not supported).",
+    unsupported: "This browser is not supported. Please open this page in Chrome or Edge on a computer, or in Chrome on Android (iPhone is not supported).",
     step1: "Connect the logger to this computer with a USB cable.",
     step2: "Press Connect below, choose C-Logger from the list and press Connect.",
     step3: "Press Continue logging.",
@@ -180,6 +180,74 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ------------------------------------------------------------
 const USB_FILTER = { usbVendorId: 0x04D8, usbProductId: 0x0B15 };
 const DEVICE_NAME = "C-Logger";
+
+// 操作ページ (../app/) と同じ。Android の Chrome は Web Serial で USB のシリアル機器を一覧に出せない (OS 側の対応が要る)。
+// そこで Android では WebUSB で CDC のデータ用インターフェースを直接つかむ。
+// SerialPort と同じ形 (open / readable / writable / close / getInfo) にして、CLogger からは同じに見せる。
+// Windows では標準ドライバ (usbser) が先につかむので WebUSB は使えない。PC は Web Serial のまま
+const useWebUsb = !!navigator.usb && /Android/i.test(navigator.userAgent);
+
+class UsbSerialPort {
+  constructor(device) { this.device = device; this.readable = null; this.writable = null; }
+
+  getInfo() { return { usbVendorId: this.device.vendorId, usbProductId: this.device.productId }; }
+
+  async open() {
+    const d = this.device;
+    await d.open();
+    if (d.configuration === null) await d.selectConfiguration(1);
+    // 通信用 (class 2) とデータ用 (class 10) のインターフェースと、データ用の bulk の端点を探す
+    let comm = null, data = null, epIn = 0, epOut = 0, inSize = 64;
+    for (const itf of d.configuration.interfaces) {
+      const alt = itf.alternates[0];
+      if (alt.interfaceClass === 2 && comm === null) comm = itf.interfaceNumber;
+      if (alt.interfaceClass === 10 && data === null) {
+        for (const ep of alt.endpoints) {
+          if (ep.type !== "bulk") continue;
+          if (ep.direction === "in") { epIn = ep.endpointNumber; inSize = ep.packetSize; }
+          else epOut = ep.endpointNumber;
+        }
+        if (epIn && epOut) data = itf.interfaceNumber;
+      }
+    }
+    if (data === null) throw new Error("CDC data interface not found");
+    if (comm !== null) { try { await d.claimInterface(comm); } catch (e) { comm = null; } }
+    await d.claimInterface(data);
+    this.comm = comm; this.data = data;
+    // DTR を立てる (PC でポートを開いたときと同じ。本体は見ていないが、ふつうの手順に合わせる)
+    if (comm !== null) {
+      try {
+        await d.controlTransferOut({ requestType: "class", recipient: "interface", request: 0x22, value: 0x01, index: comm });
+      } catch (e) {}
+    }
+    const readLen = inSize * 64;
+    this.readable = new ReadableStream({
+      async pull(ctrl) {
+        for (;;) {
+          const r = await d.transferIn(epIn, readLen);
+          if (r.status === "stall") { await d.clearHalt("in", epIn); continue; }
+          if (r.data && r.data.byteLength) {
+            ctrl.enqueue(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength).slice());
+            return;
+          }
+        }
+      },
+    });
+    this.writable = new WritableStream({
+      async write(chunk) { await d.transferOut(epOut, chunk); },
+    });
+  }
+
+  async close() {
+    const d = this.device;
+    if (this.comm !== null && this.comm !== undefined) {
+      try {
+        await d.controlTransferOut({ requestType: "class", recipient: "interface", request: 0x22, value: 0x00, index: this.comm });
+      } catch (e) {}
+    }
+    try { await d.close(); } catch (e) {}   // 待っている transferIn もこれで終わる
+  }
+}
 
 class CLogger {
   constructor(port) { this.port = port; this.buf = new Uint8Array(0); this.wake = null; this.closed = false; this.id = 0; }
@@ -338,13 +406,24 @@ async function disconnect() {
 async function connect() {
   showMessage(null);
   let port = null;
-  const known = (await navigator.serial.getPorts()).filter((p) => {
-    const i = p.getInfo();
-    return i.usbVendorId === USB_FILTER.usbVendorId && i.usbProductId === USB_FILTER.usbProductId;
-  });
-  if (known.length === 1) port = known[0];
-  if (!port) {
-    try { port = await navigator.serial.requestPort({ filters: [USB_FILTER] }); } catch (e) { return; }
+  if (useWebUsb) {
+    const usbFilter = { vendorId: USB_FILTER.usbVendorId, productId: USB_FILTER.usbProductId };
+    const known = (await navigator.usb.getDevices()).filter((d) =>
+      d.vendorId === usbFilter.vendorId && d.productId === usbFilter.productId);
+    let device = known.length === 1 ? known[0] : null;
+    if (!device) {
+      try { device = await navigator.usb.requestDevice({ filters: [usbFilter] }); } catch (e) { return; }
+    }
+    port = new UsbSerialPort(device);
+  } else {
+    const known = (await navigator.serial.getPorts()).filter((p) => {
+      const i = p.getInfo();
+      return i.usbVendorId === USB_FILTER.usbVendorId && i.usbProductId === USB_FILTER.usbProductId;
+    });
+    if (known.length === 1) port = known[0];
+    if (!port) {
+      try { port = await navigator.serial.requestPort({ filters: [USB_FILTER] }); } catch (e) { return; }
+    }
   }
   if (dev) await disconnect();
   busy = true; render();
@@ -390,19 +469,23 @@ $("langBtn").addEventListener("click", () => {
   render();
 });
 
-if (!("serial" in navigator)) {
+if (!useWebUsb && !("serial" in navigator)) {
   $("unsupported").hidden = false;
   $("connectBox").hidden = true;
 } else {
   $("connectBtn").addEventListener("click", () => { if (!busy) connect(); });
   $("continueBtn").addEventListener("click", () => { if (dev && info && !busy) continueLogging(); });
-  navigator.serial.addEventListener("disconnect", async (ev) => {
-    if (dev && ev.target === dev.port && !busy) {
-      await disconnect();
-      showMessage("unplugged", "warn");
-      render();
-    }
-  });
+  const onUnplug = async () => {
+    if (busy) return;
+    await disconnect();
+    showMessage("unplugged", "warn");
+    render();
+  };
+  if (useWebUsb) {
+    navigator.usb.addEventListener("disconnect", (ev) => { if (dev && dev.port.device === ev.device) onUnplug(); });
+  } else {
+    navigator.serial.addEventListener("disconnect", (ev) => { if (dev && ev.target === dev.port) onUnplug(); });
+  }
 }
 </script>
 </body>
